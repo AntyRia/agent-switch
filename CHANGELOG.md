@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.20] - 2026-12-02
+
+### Added
+
+- **`provider.ca_cert`** - a profile can point at a PEM bundle so the
+  launched CLI trusts a private CA (self-hosted HTTPS endpoints behind an
+  internal CA). The launcher injects `NODE_EXTRA_CA_CERTS` and
+  `SSL_CERT_FILE`; the isolated launch environment (`env_clear`) would
+  otherwise drop an ambient value. The path is also written into the
+  generated terminal start scripts.
+- The app-side probes (`test`, `models`) now build a rustls client that
+  trusts that bundle, so `agent-switch test` no longer reports a
+  certificate failure for an endpoint the real session can reach.
+- `agent-switch show` prints `provider.ca_cert`.
 ## [0.4.19] - 2026-11-20
 
 ### Fixed
