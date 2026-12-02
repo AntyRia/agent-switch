@@ -99,6 +99,8 @@ pub struct ProviderOut {
     /// Claude only: "auth_token" (Bearer) or "api_key" (x-api-key);
     /// null when unset (launch defaults to auth_token).
     pub auth_mode: Option<String>,
+    /// Extra CA bundle the CLI must trust (self-hosted HTTPS); null when unset.
+    pub ca_cert: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -147,6 +149,9 @@ pub struct ProviderIn {
     /// Claude only; round-trips on save.
     #[serde(default)]
     pub auth_mode: Option<String>,
+    /// Extra CA bundle the CLI must trust (self-hosted HTTPS).
+    #[serde(default)]
+    pub ca_cert: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -186,6 +191,9 @@ pub struct TestInput {
     /// "official" → vendor conventions (key optional, x-api-key header).
     #[serde(default)]
     pub provider_type: String,
+    /// Extra CA bundle for a self-hosted HTTPS endpoint (private CA).
+    #[serde(default)]
+    pub ca_cert: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -211,6 +219,9 @@ pub struct ModelsInput {
     /// "official" → the vendor's x-api-key convention is forced (claude).
     #[serde(default)]
     pub provider_type: String,
+    /// Extra CA bundle for a self-hosted HTTPS endpoint (private CA).
+    #[serde(default)]
+    pub ca_cert: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -336,6 +347,7 @@ fn profile_out(p: &Profile) -> ProfileOut {
             api_key: p.provider.api_key.clone().unwrap_or_default(),
             api_key_env: p.provider.api_key_env.clone().filter(|k| !k.is_empty()),
             auth_mode: p.provider.auth_mode.clone().filter(|k| !k.is_empty()),
+            ca_cert: p.provider.ca_cert.clone().filter(|k| !k.trim().is_empty()),
         },
         model: ModelOut {
             default: p.model.default.clone(),
@@ -368,6 +380,7 @@ fn profile_in(p: ProfileIn) -> Profile {
                 .auth_mode
                 .filter(|k| !k.trim().is_empty())
                 .map(|k| k.trim().to_ascii_lowercase()),
+            ca_cert: p.provider.ca_cert.filter(|k| !k.trim().is_empty()),
         },
         model: agent_switch_core::profile::ModelConfig {
             default: p.model.default,
@@ -487,6 +500,7 @@ pub async fn test_connection(t: TestInput) -> Result<TestOut, String> {
         &t.model,
         t.auth_mode.as_deref(),
         official,
+        t.ca_cert.as_deref(),
     )
     .map_err(|e| e.to_string())?;
     Ok(TestOut {
@@ -509,7 +523,7 @@ pub async fn fetch_models(m: ModelsInput) -> Result<ModelsOut, String> {
     } else {
         m.auth_mode.as_deref()
     };
-    let r = agent_switch_core::models::fetch_models(engine, &m.base_url, &key, auth_mode)
+    let r = agent_switch_core::models::fetch_models(engine, &m.base_url, &key, auth_mode, m.ca_cert.as_deref())
         .map_err(|e| e.to_string())?;
     Ok(ModelsOut {
         ok: r.ok,
