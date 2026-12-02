@@ -456,7 +456,14 @@ pub async fn get_profile(id: String) -> Result<ProfileOut, String> {
 #[tauri::command]
 pub async fn save_profile(p: ProfileIn, create: Option<bool>) -> Result<IdOut, String> {
     let store = ProfileStore::new();
-    let profile = profile_in(p);
+    let mut profile = profile_in(p);
+    // Older frontends do not carry ca_cert yet and send nothing: keep the
+    // stored value instead of silently dropping it on every save.
+    if profile.provider.ca_cert.is_none() {
+        if let Ok(existing) = store.get(&profile.id) {
+            profile.provider.ca_cert = existing.provider.ca_cert;
+        }
+    }
     let id = profile.id.clone();
     if create.unwrap_or(false) && store.path_for(&id).exists() {
         return Err(format!("profile already exists: {id}"));
