@@ -1,0 +1,49 @@
+name: macOS GUI (binary)
+
+# Desktop GUI binary for macOS, built WITHOUT the DMG bundling step.
+# The Release workflow bundles DMG/NSIS and that step is broken; the
+# binary itself compiles fine. Replacing the executable inside the
+# existing .app is enough to pick up launcher fixes.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-gui:
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Toolchain
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Frontend
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run build
+      - name: Build GUI binary
+        working-directory: desktop
+        run: |
+          npx tauri build --no-bundle
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-switch-gui-macos-arm64
+          path: desktop/src-tauri/target/release/agent_switch_desktop
+          if-no-files-found: error
