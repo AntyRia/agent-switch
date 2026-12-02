@@ -1,0 +1,45 @@
+name: macOS CLI
+
+# CLI-only macOS build. The full Release workflow also bundles the Tauri
+# GUI (DMG / NSIS); when that bundling step breaks the CLI binary is still
+# built and lost. This workflow produces just the CLI so a machine can be
+# updated without waiting for the GUI packaging to be fixed.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-cli:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      RUST_TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        shell: bash
+        run: |
+          test "$(uname -m)" = arm64
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add "$RUST_TARGET"
+      - name: Build CLI
+        shell: bash
+        run: |
+          cargo build --locked --release --target "$RUST_TARGET" -p agent-switch-cli
+          "$CARGO_TARGET_DIR/$RUST_TARGET/release/agent-switch" --version
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-switch-macos-arm64
+          path: target/aarch64-apple-darwin/release/agent-switch
+          if-no-files-found: error
