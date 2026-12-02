@@ -26,6 +26,7 @@ pub fn test_engine(
     model: &str,
     auth_mode: Option<&str>,
     official: bool,
+    ca_cert: Option<&str>,
 ) -> Result<TestResult> {
     if official && api_key.trim().is_empty() {
         return Ok(TestResult {
@@ -36,12 +37,13 @@ pub fn test_engine(
         });
     }
     match engine {
-        Engine::Codex => test_connection(base_url, api_key),
+        Engine::Codex => test_connection(base_url, api_key, ca_cert),
         Engine::Claude => test_anthropic(
             base_url,
             api_key,
             model,
             if official { Some("api_key") } else { auth_mode },
+            ca_cert,
         ),
     }
 }
@@ -75,10 +77,11 @@ pub fn test_anthropic(
     api_key: &str,
     model: &str,
     auth_mode: Option<&str>,
+    ca_cert: Option<&str>,
 ) -> Result<TestResult> {
     let trimmed = model.trim();
     let (model, auto) = if trimmed.is_empty() {
-        match crate::models::fetch_models(Engine::Claude, base_url, api_key, auth_mode) {
+        match crate::models::fetch_models(Engine::Claude, base_url, api_key, auth_mode, ca_cert) {
             Ok(list) if !list.models.is_empty() => (list.models[0].clone(), true),
             _ => {
                 return Ok(TestResult {
@@ -102,7 +105,7 @@ pub fn test_anthropic(
     .to_string();
     // Same route as the launched CLI (see crate::http::proxy_for); the 1-
     // token request retries once on a transport-level failure.
-    let (agent, proxy) = crate::http::client_for(&url);
+    let (agent, proxy) = crate::http::client_for_ca(&url, ca_cert);
     let attempt = || {
         let mut request = agent
             .post(&url)
@@ -154,9 +157,9 @@ pub fn test_anthropic(
 /// GET `<base_url>/models` with the given bearer key (20 s timeout, one
 /// retry on a transport-level failure, through the same proxy as the
 /// launched CLI — see [`crate::http::proxy_for`]).
-pub fn test_connection(base_url: &str, api_key: &str) -> Result<TestResult> {
+pub fn test_connection(base_url: &str, api_key: &str, ca_cert: Option<&str>) -> Result<TestResult> {
     let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let (agent, proxy) = crate::http::client_for(&url);
+    let (agent, proxy) = crate::http::client_for_ca(&url, ca_cert);
     let attempt = || {
         agent
             .get(&url)

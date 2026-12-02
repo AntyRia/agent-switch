@@ -40,6 +40,15 @@ pub struct ProviderConfig {
     /// the official API convention). Ignored by the codex engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_mode: Option<String>,
+    /// Path to a PEM bundle carrying extra CA roots the launched CLI must
+    /// trust — for self-hosted endpoints whose certificate is signed by a
+    /// private CA (never presented to the public trust stores). Injected as
+    /// `NODE_EXTRA_CA_CERTS` (Claude Code is a Node process and reads it at
+    /// startup; the launcher's `env_clear` would otherwise drop it) and as
+    /// `SSL_CERT_FILE` for TLS stacks that honour the OpenSSL convention.
+    /// Absent → the CLI's built-in trust store only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_cert: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -126,6 +135,9 @@ impl Profile {
         if let Some(mode) = &self.provider.auth_mode {
             s.push_str(&format!("auth_mode = {}\n", toml_str(mode)));
         }
+        if let Some(ca) = &self.provider.ca_cert {
+            s.push_str(&format!("ca_cert = {}\n", toml_str(ca)));
+        }
         s.push_str("\n[model]\n");
         s.push_str(&format!("default = {}\n", toml_str(&self.model.default)));
         if !self.model.models.is_empty() {
@@ -172,6 +184,7 @@ mod tests {
                 api_key: None,
                 api_key_env: None,
                 auth_mode: None,
+                ca_cert: None,
             };
             p.normalize_provider_type();
             assert_eq!(p.provider_type, "openai-compatible", "from {legacy:?}");
@@ -182,6 +195,7 @@ mod tests {
             api_key: None,
             api_key_env: None,
             auth_mode: None,
+            ca_cert: None,
         };
         p.normalize_provider_type();
         assert_eq!(p.provider_type, "relay");
@@ -192,6 +206,7 @@ mod tests {
             api_key: None,
             api_key_env: None,
             auth_mode: None,
+            ca_cert: None,
         };
         p.normalize_provider_type();
         assert_eq!(p.provider_type, "official");
@@ -202,6 +217,7 @@ mod tests {
             api_key: None,
             api_key_env: None,
             auth_mode: None,
+            ca_cert: None,
         };
         p.normalize_provider_type();
         assert_eq!(p.provider_type, "azure");

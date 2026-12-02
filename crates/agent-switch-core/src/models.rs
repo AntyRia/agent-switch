@@ -47,6 +47,7 @@ pub fn fetch_models(
     base_url: &str,
     api_key: &str,
     auth_mode: Option<&str>,
+    ca_cert: Option<&str>,
 ) -> Result<ModelList> {
     let base = base_url.trim();
     if base.is_empty() {
@@ -70,7 +71,7 @@ pub fn fetch_models(
         // Same route as the launched CLI: app Settings proxy, then
         // HTTPS_PROXY, then the Windows system proxy (loopback and
         // NO_PROXY hosts stay direct).
-        let (agent, proxy) = crate::http::client_for(&url);
+        let (agent, proxy) = crate::http::client_for_ca(&url, ca_cert);
         let attempt = || {
             let mut request = agent
                 .get(&url)
@@ -216,6 +217,7 @@ pub fn sync_profile_models(
         &profile.provider.base_url,
         &key,
         profile.provider.auth_mode.as_deref(),
+        profile.provider.ca_cert.as_deref(),
     )?;
     if !list.ok || list.models.is_empty() {
         let note = if !list.ok {

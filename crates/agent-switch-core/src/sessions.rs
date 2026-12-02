@@ -909,6 +909,7 @@ mod tests {
                 base_url: "http://127.0.0.1:8000/v1".into(),
                 api_key: Some("EMPTY".into()),
                 api_key_env: None,
+                ca_cert: None,
                 auth_mode: None,
             },
             model: crate::profile::ModelConfig {
@@ -957,6 +958,7 @@ mod tests {
                 base_url: "http://127.0.0.1:8000/v1".into(),
                 api_key: Some("EMPTY".into()),
                 api_key_env: None,
+                ca_cert: None,
                 auth_mode: None,
             },
             model: crate::profile::ModelConfig {

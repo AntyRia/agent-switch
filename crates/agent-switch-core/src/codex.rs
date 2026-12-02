@@ -367,6 +367,7 @@ mod tests {
                 base_url: "https://example.com/v1".into(),
                 api_key: Some("sk-super-secret-key-123".into()),
                 api_key_env: None,
+                ca_cert: None,
                 auth_mode: None,
             },
             model: ModelConfig {

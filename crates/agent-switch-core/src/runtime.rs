@@ -700,6 +700,7 @@ mod tests {
                 base_url: "https://example.com/v1".into(),
                 api_key: Some("EMPTY".into()),
                 api_key_env: None,
+                ca_cert: None,
                 auth_mode: None,
             },
             model: crate::profile::ModelConfig {
@@ -788,6 +789,7 @@ mod tests {
                 base_url: "https://example.com".into(),
                 api_key: None,
                 api_key_env: None,
+                ca_cert: None,
                 auth_mode: None,
             },
             model: crate::profile::ModelConfig {
@@ -935,6 +937,7 @@ mod tests {
                 base_url: "http://127.0.0.1:8000/v1".into(),
                 api_key: Some("sk-never-write-me".into()),
                 api_key_env: None,
+                ca_cert: None,
                 auth_mode: None,
             },
             model: crate::profile::ModelConfig {
@@ -975,6 +978,7 @@ mod tests {
                 base_url: "https://relay.example.com".into(),
                 api_key: Some("sk-never-write-me-either".into()),
                 api_key_env: None,
+                ca_cert: None,
                 auth_mode: Some("auth_token".into()),
             },
             model: crate::profile::ModelConfig {
@@ -1033,6 +1037,7 @@ mod tests {
                 base_url: "http://127.0.0.1:8000/v1".into(),
                 api_key: Some("EMPTY".into()),
                 api_key_env: None,
+                ca_cert: None,
                 auth_mode: None,
             },
             model: crate::profile::ModelConfig {

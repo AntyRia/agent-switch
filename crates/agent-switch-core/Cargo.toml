@@ -1,6 +1,6 @@
 [package]
 name = "agent-switch-core"
-version = "0.4.19"
+version = "0.4.20"
 edition = "2021"
 repository = "https://github.com/AntyRia/agent-switch"
 
@@ -12,6 +12,10 @@ serde_json = "1"
 thiserror = "1"
 toml = "0.8"
 ureq = "2"
+# Extra root certificates for profiles that set ca_cert (self-hosted
+# endpoints behind a private CA) — see http::client_for_ca.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
 uuid = { version = "1", features = ["v4"] }
 which = "6"
 # Built-in update system (crates/agent-switch-core/src/update.rs)

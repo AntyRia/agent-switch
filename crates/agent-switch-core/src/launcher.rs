@@ -115,6 +115,31 @@ fn launch_args(settings: &Settings, engine: Engine, extra_args: &[String]) -> Ve
     args
 }
 
+/// Extra CA roots the launched CLI must trust, from the profile's
+/// `ca_cert` (self-hosted endpoints behind a private CA). Deleted from the
+/// child env when unset so a caller's own value cannot leak into a launch
+/// that did not ask for it.
+///
+/// `NODE_EXTRA_CA_CERTS` is the one Claude Code actually reads: it is a
+/// Node process, and the agent is loaded at startup — the launcher's
+/// `env_clear` would drop an ambient value, so it must be set here.
+/// `SSL_CERT_FILE` covers TLS stacks using the OpenSSL convention.
+pub fn ca_env_pairs(profile: &Profile) -> Vec<(&'static str, String)> {
+    let Some(path) = profile
+        .provider
+        .ca_cert
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    else {
+        return Vec::new();
+    };
+    vec![
+        ("NODE_EXTRA_CA_CERTS", path.to_string()),
+        ("SSL_CERT_FILE", path.to_string()),
+    ]
+}
+
 /// The environment variable that carries the profile's key at launch.
 /// Official profiles always use the vendor's own convention
 /// (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) regardless of `auth_mode`;
@@ -231,6 +256,9 @@ pub fn launch_in_runtime(
     for (k, v) in proxy_env_pairs(settings) {
         cmd.env(k, v);
     }
+    for (k, v) in ca_env_pairs(profile) {
+        cmd.env(k, v);
+    }
     for arg in launch_args(settings, engine, extra_args) {
         cmd.arg(arg);
     }
@@ -257,9 +285,10 @@ pub struct TerminalLaunch {
 
 /// Non-secret runtime env a start script may write to disk: the isolated
 /// config home, and for Claude the base URL + model (the key is NOT one of
-/// these — it is injected per process at launch, spec §9).
+/// these — it is injected per process at launch, spec §9). A profile's
+/// `ca_cert` is a path, not a secret, so it travels with the script too.
 fn non_secret_env(runtime: &Runtime, profile: &Profile) -> Vec<(&'static str, String)> {
-    match runtime.engine {
+    let mut v = match runtime.engine {
         Engine::Codex => vec![
             (
                 Engine::Codex.home_env(),
@@ -297,7 +326,9 @@ fn non_secret_env(runtime: &Runtime, profile: &Profile) -> Vec<(&'static str, St
             }
             v
         }
-    }
+    };
+    v.extend(ca_env_pairs(profile));
+    v
 }
 
 /// True when both dirs exist and canonicalize to the same path (the pool
@@ -718,6 +749,7 @@ mod tests {
                 api_key,
                 api_key_env,
                 auth_mode,
+                ca_cert: None,
             },
             model: ModelConfig {
                 default: if cli == "claude" {

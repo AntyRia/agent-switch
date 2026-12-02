@@ -146,8 +146,16 @@ fn normalize_proxy_server(server: &str) -> Option<String> {
 /// A proxy-enabled client; falls back to a plain one if the proxy URL is
 /// bad. A bare `host:port` (no scheme) is treated as an HTTP proxy.
 fn proxy_agent(proxy: Option<String>) -> ureq::Agent {
+    attach_proxy(ureq::AgentBuilder::new(), proxy).build()
+}
+
+/// Give `builder` the proxy from `proxy` (when valid), or leave it direct.
+fn attach_proxy(
+    builder: ureq::AgentBuilder,
+    proxy: Option<String>,
+) -> ureq::AgentBuilder {
     let Some(proxy) = proxy else {
-        return ureq::Agent::new();
+        return builder;
     };
     let url = if proxy.contains("://") {
         proxy
@@ -155,9 +163,53 @@ fn proxy_agent(proxy: Option<String>) -> ureq::Agent {
         format!("http://{proxy}")
     };
     match ureq::Proxy::new(url) {
-        Ok(proxy) => ureq::AgentBuilder::new().proxy(proxy).build(),
-        Err(_) => ureq::Agent::new(),
+        Ok(parsed) => builder.proxy(parsed),
+        Err(_) => builder,
     }
+}
+
+/// Like [`client_for`], but additionally trusts the certificates in the
+/// profile's `ca_cert` PEM bundle — the app-side probes (connection test,
+/// model-list fetch) must validate a self-hosted endpoint the same way the
+/// launched CLI will, otherwise `test` fails while the real session works.
+///
+/// The store contains ONLY that bundle: a profile pointing at a private CA
+/// has no business reaching public endpoints through this client. A missing
+/// or unparsable file falls back to the default roots (the probe then fails
+/// with a certificate error, which is the honest answer).
+pub(crate) fn client_for_ca(url: &str, ca_cert: Option<&str>) -> (ureq::Agent, Option<String>) {
+    let proxy = proxy_for(url);
+    let Some(ca) = ca_cert.map(str::trim).filter(|c| !c.is_empty()) else {
+        return (proxy_agent(proxy.clone()), proxy);
+    };
+    match tls_config_with_ca(std::path::Path::new(ca)) {
+        Ok(cfg) => (
+            attach_proxy(ureq::AgentBuilder::new().tls_config(cfg), proxy.clone()).build(),
+            proxy,
+        ),
+        Err(_) => (proxy_agent(proxy.clone()), proxy),
+    }
+}
+
+/// rustls client config whose only roots are the certificates in `path`.
+fn tls_config_with_ca(
+    path: &std::path::Path,
+) -> Result<std::sync::Arc<rustls::ClientConfig>, Box<dyn std::error::Error>> {
+    let pem = std::fs::read(path)?;
+    let mut roots = rustls::RootCertStore::empty();
+    let mut count = 0usize;
+    for cert in rustls_pemfile::certs(&mut pem.as_slice()) {
+        roots.add(cert?)?;
+        count += 1;
+    }
+    if count == 0 {
+        return Err("no certificates in CA file".into());
+    }
+    Ok(std::sync::Arc::new(
+        rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    ))
 }
 
 /// The (lowercased) host of a URL, without scheme, userinfo, port or path.

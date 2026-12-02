@@ -89,6 +89,7 @@ mod tests {
                 base_url: "https://example.com/v1".into(),
                 api_key: None,
                 api_key_env: None,
+                ca_cert: None,
                 auth_mode: None,
             },
             model: ModelConfig {

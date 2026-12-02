@@ -287,6 +287,9 @@ fn cmd_show(store: &ProfileStore, id: &str) -> Result<()> {
     if let Some(mode) = p.provider.auth_mode.as_deref().filter(|m| !m.is_empty()) {
         println!("provider.auth_mode: {mode}");
     }
+    if let Some(ca) = p.provider.ca_cert.as_deref().filter(|c| !c.trim().is_empty()) {
+        println!("provider.ca_cert: {ca}");
+    }
     println!();
     println!("model.default: {}", p.model.default);
     if let Some(effort) = p.model.effort.as_deref().filter(|e| !e.trim().is_empty()) {
@@ -419,6 +422,7 @@ fn cmd_add(store: &ProfileStore) -> Result<()> {
                 Some(api_key)
             },
             api_key_env: None,
+            ca_cert: None,
             auth_mode,
         },
         model: ModelConfig {
@@ -552,6 +556,7 @@ fn cmd_test(store: &ProfileStore, id: &str) -> Result<()> {
         &p.model.default,
         p.provider.auth_mode.as_deref(),
         p.is_official(),
+        p.provider.ca_cert.as_deref(),
     )?;
     println!("Profile: {}", p.id);
     if result.ok {
@@ -582,7 +587,7 @@ fn cmd_models(store: &ProfileStore, id: &str) -> Result<()> {
     } else {
         p.provider.auth_mode.as_deref()
     };
-    let list = models::fetch_models(p.engine(), &p.provider.base_url, &key, auth_mode)?;
+    let list = models::fetch_models(p.engine(), &p.provider.base_url, &key, auth_mode, p.provider.ca_cert.as_deref())?;
     if !list.ok {
         bail!("failed to fetch models: {}", list.message);
     }
