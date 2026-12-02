@@ -38,6 +38,8 @@ export interface Profile {
     api_key_env: string | null;
     /** Claude only: "auth_token" (Bearer) | "api_key" (x-api-key); null = default. */
     auth_mode: string | null;
+    /** Extra CA bundle (PEM path) for a private-CA endpoint; null when unset. */
+    ca_cert: string | null;
   };
   model: {
     default: string;
@@ -302,6 +304,7 @@ export const api = {
     model: string;
     engine: string;
     auth_mode: string | null;
+    ca_cert?: string | null;
     provider_type: string;
   }): Promise<TestResult> => invoke("test_connection", { t }),
   // JS arg key "m" matches the Rust parameter name. The engine picks the
@@ -312,6 +315,7 @@ export const api = {
     api_key_env?: string | null;
     engine: string;
     auth_mode: string | null;
+    ca_cert?: string | null;
     provider_type: string;
   }): Promise<ModelListResult> => invoke("fetch_models", { m }),
   // useProxy: false = direct connection (no proxy env at all), true = the

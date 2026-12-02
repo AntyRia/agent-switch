@@ -52,6 +52,8 @@ interface FormState {
   // Hidden field (spec §9): env var name for the API key. Preserved from the
   // loaded profile when editing; null when creating. Not editable in the GUI.
   api_key_env: string | null;
+  // Extra CA bundle (PEM path) for a self-hosted HTTPS endpoint.
+  ca_cert: string;
 }
 
 type TestState =
@@ -75,6 +77,7 @@ const EMPTY_FORM: FormState = {
   auth_mode: "auth_token",
   provider_name: "",
   api_key_env: null,
+  ca_cert: "",
 };
 
 /** Sentinel option value: the user opted out of the fetched model list
@@ -159,6 +162,7 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
             p.provider.auth_mode === "api_key" ? "api_key" : "auth_token",
           provider_name: p.codex.provider_name,
           api_key_env: p.provider.api_key_env,
+          ca_cert: p.provider.ca_cert ?? "",
         });
         setLoading(false);
       })
@@ -194,6 +198,7 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
         base_url: effectiveBaseUrl,
         api_key: form.api_key,
         api_key_env: form.api_key_env,
+        ca_cert: form.ca_cert.trim() || null,
         engine: form.cli,
         auth_mode: form.cli === "claude" ? form.auth_mode : null,
         provider_type: form.provider_type,
@@ -263,6 +268,7 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
         base_url: effectiveBaseUrl,
         api_key: form.api_key,
         api_key_env: form.api_key_env,
+        ca_cert: form.ca_cert.trim() || null,
         model: form.model.trim(),
         engine: form.cli,
         auth_mode: form.cli === "claude" ? form.auth_mode : null,
@@ -324,6 +330,7 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
         base_url: isOfficial ? effectiveBaseUrl : form.base_url.trim(),
         api_key: form.api_key,
         api_key_env: form.api_key_env,
+        ca_cert: form.ca_cert.trim() || null,
         // Key mode is only meaningful for the claude engine; the official
         // claude always uses the vendor's x-api-key header (enforced by the
         // backend), so nothing is stored for it.
@@ -519,6 +526,16 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
               {showKey ? t("hideKey") : t("showKey")}
             </button>
           </div>
+        </label>
+
+        <label className="field span-2">
+          <span>CA 证书（可选，自建 HTTPS 配私有 CA 时填 PEM 路径）</span>
+          <input
+            type="text"
+            value={form.ca_cert}
+            placeholder="C:\\certs\\vllm-ca.pem"
+            onChange={(e) => set("ca_cert", e.target.value)}
+          />
         </label>
 
         <div className="field span-2">
