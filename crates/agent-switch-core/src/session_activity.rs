@@ -611,10 +611,12 @@ mod tests {
         )
         .unwrap();
         // claude.exe claims "stale"; its shell died with the window. The
-        // pids sit above every platform's pid space: a low pid could name a
-        // live process (the test harness itself in a small container), and
-        // the kill would then terminate something that must survive.
-        let (owner, dead_shell) = (4_294_967_280u32, 4_294_967_279);
+        // pids sit above every platform's pid space and just below
+        // i32::MAX: a low pid could name a live process (the test harness
+        // itself in a small container), and libc's pid_t is i32 — a pid
+        // above it would cast negative and `kill(-1, …)` would signal
+        // every process, the harness included.
+        let (owner, dead_shell) = (2_147_483_650u32, 2_147_483_651);
         let snap = Snapshot {
             complete: true,
             processes: vec![proc(
@@ -639,15 +641,17 @@ mod tests {
     #[test]
     fn takeover_stops_a_hosted_owner_too() {
         let store = store();
-        // Pids near u32::MAX: dead on every platform, so each kill reports
-        // success (a low pid could name a live, unkillable system process).
+        // Pids just below i32::MAX: dead on every platform (above any pid
+        // space, so each kill reports success), and POSITIVE — pid_t is
+        // i32, so a u32::MAX pid would cast negative and `kill(-1, …)`
+        // would signal every process, the test harness included.
         let (owner, launcher, shell, term, child, grandchild) = (
-            4_294_967_290u32,
-            4_294_967_291,
-            4_294_967_292,
-            4_294_967_293,
-            4_294_967_294,
-            u32::MAX,
+            2_147_483_640u32,
+            2_147_483_641,
+            2_147_483_642,
+            2_147_483_643,
+            2_147_483_644,
+            2_147_483_645,
         );
         let snap = Snapshot {
             complete: true,
