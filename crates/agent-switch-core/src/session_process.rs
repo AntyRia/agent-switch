@@ -528,39 +528,44 @@ pub(crate) fn kill_process(pid: u32) -> bool {
     }
     #[cfg(not(windows))]
     {
-        let _ = std::process::Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .status();
+        // libc::kill — NOT the external `kill` binary: a slim container
+        // (rust:1-slim) ships neither procps' ps nor a kill util, and a
+        // missing binary silently turned every kill into a no-op.
+        let _ = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
     }
     std::thread::sleep(std::time::Duration::from_millis(400));
     is_gone(pid)
 }
 
+#[cfg(target_os = "linux")]
 fn is_gone(pid: u32) -> bool {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle.is_null() {
-                return true;
-            }
-            CloseHandle(handle);
-            false
+    // /proc membership — a zombie keeps its entry until reaped, exactly
+    // like `kill -0` succeeding for one; no external command involved.
+    !std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn is_gone(pid: u32) -> bool {
+    match unsafe { libc::kill(pid as libc::pid_t, 0) } {
+        0 => false,
+        _ => {
+            // EPERM: the process exists but belongs to another user.
+            matches!(unsafe { *libc::__errno_location() }, libc::ESRCH)
         }
     }
-    #[cfg(not(windows))]
-    {
-        match std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .status()
-        {
-            Ok(status) => !status.success(),
-            Err(_) => true,
+}
+
+#[cfg(windows)]
+fn is_gone(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return true;
         }
+        CloseHandle(handle);
+        false
     }
 }
 
