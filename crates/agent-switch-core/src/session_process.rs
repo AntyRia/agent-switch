@@ -1,11 +1,24 @@
 //! Only agent processes can own transcripts. Terminal hosts and shell command
 //! lines can retain a session id long after its tab or CLI has exited.
+//!
+//! Every snapshot also carries the FULL pid → (name, parent) map, so a
+//! session's owner can be checked for orphanhood: a window killed mid-session
+//! (VS Code closed unexpectedly) leaves its CLI running with a dead shell
+//! above it, and the resume path must be able to stop that stale owner
+//! instead of failing forever with "session already open".
 
 #[derive(Debug, Clone)]
 pub(crate) struct Process {
     pub pid: u32,
     pub name: String,
+    /// The recorded parent pid (ToolHelp `th32ParentProcessID` / `ps` ppid).
+    /// None = no parent recorded (top of the tree or already reparented).
+    pub parent: Option<u32>,
+    /// Creation time (FILETIME decimal on Windows, /proc starttime on Linux).
+    /// Fetched for DETAIL processes only — it feeds the pid-recycling guard
+    /// in [`orphan_chain`].
     pub start: Option<String>,
+    /// Full command line (DETAIL processes only).
     pub command: Option<String>,
 }
 
@@ -25,11 +38,41 @@ pub(crate) fn is_agent(name: &str) -> bool {
         || name.starts_with("codex.exe")
 }
 
-/// A process that can host an agent-switch CLI: the terminal (or the shell,
-/// conhost or WSL relay in front of it) the launcher opens the start
-/// scripts in. Used to find the hosts of sessions a pool migration must
-/// stop — their command lines carry the session id and the home path.
-pub(crate) fn is_terminal_host(name: &str) -> bool {
+/// The terminal emulators themselves — the window. A live emulator ancestor
+/// means the session is still visibly hosted somewhere (see
+/// [`orphan_chain`]).
+fn is_emulator(name: &str) -> bool {
+    let name = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "conhost"
+            | "conhost.exe"
+            | "openconsole"
+            | "openconsole.exe"
+            | "windowsterminal"
+            | "windowsterminal.exe"
+            | "wt"
+            | "wt.exe"
+            | "terminal"
+            | "terminal-bundle"
+            | "gnome-terminal-server"
+            | "konsole"
+            | "xterm"
+            | "xterm.exe"
+            | "alacritty"
+            | "kitty"
+            | "wezterm"
+            | "wezterm.exe"
+    )
+}
+
+/// The shells and relays in front of a CLI: transparent for the ancestry
+/// walk (they are wrappers, not the window the user sees).
+fn is_shell(name: &str) -> bool {
     let name = name
         .rsplit(['/', '\\'])
         .next()
@@ -43,23 +86,10 @@ pub(crate) fn is_terminal_host(name: &str) -> bool {
             | "pwsh.exe"
             | "cmd"
             | "cmd.exe"
-            | "conhost"
-            | "conhost.exe"
-            | "openconsole"
-            | "openconsole.exe"
-            | "windowsterminal"
-            | "windowsterminal.exe"
-            | "wt"
-            | "wt.exe"
             | "wslhost"
             | "wslhost.exe"
             | "wslrelay"
             | "wslrelay.exe"
-            | "terminal"
-            | "terminal-bundle"
-            | "gnome-terminal-server"
-            | "konsole"
-            | "xterm"
             | "bash"
             | "bash.exe"
             | "sh"
@@ -68,6 +98,46 @@ pub(crate) fn is_terminal_host(name: &str) -> bool {
             | "zsh.exe"
     )
 }
+
+/// A process that can host an agent-switch CLI: the terminal (or the shell,
+/// conhost or WSL relay in front of it) the launcher opens the start
+/// scripts in. Used to find the hosts of sessions a pool migration must
+/// stop — their command lines carry the session id and the home path.
+pub(crate) fn is_terminal_host(name: &str) -> bool {
+    is_emulator(name) || is_shell(name)
+}
+
+/// The agent-switch binaries themselves. A CLI run spawns its engine as a
+/// child, so an orphaned engine's ancestry walk passes through the launcher;
+/// a dead terminal orphans the whole chain and the launcher is stopped with
+/// the session it took over.
+fn is_launcher(name: &str) -> bool {
+    let name = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "agent-switch" | "agent-switch.exe" | "ags" | "ags.exe"
+    )
+}
+
+/// Processes whose creation time and command line are worth fetching (the
+/// expensive per-process work): the agents (ownership claims) and the
+/// terminal hosts (the pool stop step matches their command lines). The
+/// agent-switch launchers only need their creation time (the pid-recycling
+/// guard); everything else is listed by pid / name / parent only — enough
+/// for the ancestry walk, and cheap enough to scan every process on every
+/// pool poll.
+fn is_detail(name: &str) -> bool {
+    is_agent(name) || is_terminal_host(name)
+}
+
+/// `complete` tracks the AGENT command lines only: an unreadable host or
+/// launcher command line must not flip it — the ownership scan (and its
+/// conservative "unknown" verdicts) depends solely on the agents being
+/// readable, exactly as before the full-list snapshots.
 
 /// Preserve quoted paths and backslashes; only actual CLI argument values
 /// identify a session. A prompt mentioning an id is never an ownership claim.
@@ -130,19 +200,24 @@ pub(crate) fn claimed_sessions(process: &Process) -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// Agent processes only (session ownership claims).
+/// The full process snapshot: EVERY process by pid / name / parent, with the
+/// creation time and command line fetched for the detail set
+/// ([`is_detail`]: agents, terminal hosts, the agent-switch launchers).
+///
+/// [`snapshot`] and [`snapshot_all`] are the same scan now — the ancestry
+/// walk needs the complete pid map, and the ownership consumers
+/// (`claimed_sessions`, the registry scan, the pool stop step) already
+/// filter by name themselves.
 pub(crate) fn snapshot() -> Snapshot {
-    snapshot_where(is_agent)
+    all_processes()
 }
 
-/// Agent + terminal host processes. The migration stop step needs the
-/// terminal hosts' command lines to find the hosts of a session.
 pub(crate) fn snapshot_all() -> Snapshot {
-    snapshot_where(|name| is_agent(name) || is_terminal_host(name))
+    all_processes()
 }
 
 #[cfg(windows)]
-fn snapshot_where(keep: impl Fn(&str) -> bool) -> Snapshot {
+fn all_processes() -> Snapshot {
     use std::ffi::c_void;
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -191,13 +266,20 @@ fn snapshot_where(keep: impl Fn(&str) -> bool) -> Snapshot {
                 .position(|ch| *ch == 0)
                 .unwrap_or(entry.szExeFile.len());
             let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
-            if keep(&name) {
-                let mut process = Process {
-                    pid: entry.th32ProcessID,
-                    name,
-                    start: None,
-                    command: None,
-                };
+            // The parent pid comes free from ToolHelp — no extra handle.
+            let parent = (entry.th32ParentProcessID != 0).then(|| entry.th32ParentProcessID);
+            let mut process = Process {
+                pid: entry.th32ProcessID,
+                name,
+                parent,
+                start: None,
+                command: None,
+            };
+            // Agents + terminal hosts get the start time and command line;
+            // the agent-switch launchers only their start time (the
+            // pid-recycling guard in orphan_chain).
+            let detail = is_detail(&process.name);
+            if detail || is_launcher(&process.name) {
                 let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process.pid);
                 if !handle.is_null() {
                     let mut creation: FILETIME = std::mem::zeroed();
@@ -213,44 +295,52 @@ fn snapshot_where(keep: impl Fn(&str) -> bool) -> Snapshot {
                                 .to_string(),
                         );
                     }
-                    // ProcessCommandLineInformation returns a local UNICODE_STRING.
-                    // This avoids undocumented PEB offsets and preserves Chinese paths.
-                    let mut length = 0;
-                    NtQueryInformationProcess(handle, 60, std::ptr::null_mut(), 0, &mut length);
-                    if length > 0 && length <= 131072 {
-                        let mut buffer =
-                            vec![0usize; (length as usize).div_ceil(std::mem::size_of::<usize>())];
-                        if NtQueryInformationProcess(
-                            handle,
-                            60,
-                            buffer.as_mut_ptr().cast(),
-                            length,
-                            &mut length,
-                        ) == 0
-                        {
-                            let text = &*buffer.as_ptr().cast::<UnicodeString>();
-                            let begin = buffer.as_ptr() as usize;
-                            let end = begin + buffer.len() * std::mem::size_of::<usize>();
-                            let address = text.buffer as usize;
-                            if text.length % 2 == 0
-                                && address >= begin
-                                && address.saturating_add(text.length as usize) <= end
+                    if detail {
+                        // ProcessCommandLineInformation returns a local UNICODE_STRING.
+                        // This avoids undocumented PEB offsets and preserves Chinese paths.
+                        let mut length = 0;
+                        NtQueryInformationProcess(handle, 60, std::ptr::null_mut(), 0, &mut length);
+                        if length > 0 && length <= 131072 {
+                            let mut buffer = vec![
+                                0usize;
+                                (length as usize)
+                                    .div_ceil(std::mem::size_of::<usize>())
+                            ];
+                            if NtQueryInformationProcess(
+                                handle,
+                                60,
+                                buffer.as_mut_ptr().cast(),
+                                length,
+                                &mut length,
+                            ) == 0
                             {
-                                process.command =
-                                    Some(String::from_utf16_lossy(std::slice::from_raw_parts(
-                                        text.buffer,
-                                        text.length as usize / 2,
-                                    )));
+                                let text = &*buffer.as_ptr().cast::<UnicodeString>();
+                                let begin = buffer.as_ptr() as usize;
+                                let end = begin + buffer.len() * std::mem::size_of::<usize>();
+                                let address = text.buffer as usize;
+                                if text.length % 2 == 0
+                                    && address >= begin
+                                    && address.saturating_add(text.length as usize) <= end
+                                {
+                                    process.command =
+                                        Some(String::from_utf16_lossy(std::slice::from_raw_parts(
+                                            text.buffer,
+                                            text.length as usize / 2,
+                                        )));
+                                }
                             }
                         }
                     }
                     CloseHandle(handle);
                 }
-                if process.command.is_none() {
+                // Only the agents' command lines feed `complete`: the
+                // ownership scan's conservative "unknown" verdicts depend
+                // solely on the agents being readable.
+                if process.command.is_none() && is_agent(&process.name) {
                     result.complete = false;
                 }
-                result.processes.push(process);
             }
+            result.processes.push(process);
             ok = Process32NextW(snap, &mut entry);
         }
         CloseHandle(snap);
@@ -259,13 +349,13 @@ fn snapshot_where(keep: impl Fn(&str) -> bool) -> Snapshot {
 }
 
 #[cfg(not(windows))]
-fn snapshot_where(keep: impl Fn(&str) -> bool) -> Snapshot {
+fn all_processes() -> Snapshot {
     // macOS comm may contain a full executable path with spaces. ucomm is
-    // the basename, keeping the first two columns unambiguous.
+    // the basename, keeping the leading columns unambiguous.
     #[cfg(target_os = "macos")]
-    let columns = "pid=,ucomm=,args=";
+    let columns = "pid=,ppid=,ucomm=,args=";
     #[cfg(not(target_os = "macos"))]
-    let columns = "pid=,comm=,args=";
+    let columns = "pid=,ppid=,comm=,args=";
     let output = std::process::Command::new("ps")
         .args(["-eo", columns])
         .output();
@@ -286,25 +376,32 @@ fn snapshot_where(keep: impl Fn(&str) -> bool) -> Snapshot {
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
             let pid = fields.next()?.parse().ok()?;
+            let parent = fields
+                .next()
+                .and_then(|p| p.parse::<u32>().ok())
+                .filter(|p| *p != 0);
             let name = fields.next()?.to_string();
-            if !keep(&name) {
-                return None;
-            }
+            let detail = is_detail(&name);
             #[cfg(target_os = "linux")]
-            let start = std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .ok()
-                .and_then(|s| {
-                    s.rsplit_once(')')
-                        .and_then(|(_, rest)| rest.split_whitespace().nth(19))
-                        .map(str::to_string)
-                });
+            let start = if detail || is_launcher(&name) {
+                std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .ok()
+                    .and_then(|s| {
+                        s.rsplit_once(')')
+                            .and_then(|(_, rest)| rest.split_whitespace().nth(19))
+                            .map(str::to_string)
+                    })
+            } else {
+                None
+            };
             #[cfg(not(target_os = "linux"))]
             let start = None;
             Some(Process {
                 pid,
                 name,
+                parent,
                 start,
-                command: Some(fields.collect::<Vec<_>>().join(" ")),
+                command: detail.then(|| fields.collect::<Vec<_>>().join(" ")),
             })
         })
         .collect();
@@ -312,6 +409,66 @@ fn snapshot_where(keep: impl Fn(&str) -> bool) -> Snapshot {
         processes,
         complete: true,
     }
+}
+
+/// Whether a pid still names a live process (the open lock's launcher check).
+pub(crate) fn is_alive(pid: u32) -> bool {
+    !is_gone(pid)
+}
+
+fn start_value(start: &str) -> u128 {
+    start.trim().parse().unwrap_or(0)
+}
+
+/// Walk a process's ancestor chain and decide whether it still has a live
+/// terminal hosting it. Returns `(orphaned, launchers)`:
+///
+/// - **hosted** — a live terminal emulator (the window) is an ancestor; the
+///   session is visibly open somewhere and a second writer would collide.
+/// - **orphaned** — the chain hits a dead pid (its window/pty died — the
+///   "VS Code closed unexpectedly" case) or a recycled pid before any
+///   emulator. `launchers` are the live agent-switch/ags ancestors found on
+///   the way: they belong to the same dead session and are stopped with it.
+///
+/// A chain that stays alive to the top of the tree without an emulator
+/// (VS Code's pty host, a daemon parent) counts as hosted — the walk cannot
+/// name that window, but nothing in it died, so nothing is stale. A pid
+/// recycled by the OS is caught by comparing creation times: a "parent" that
+/// started AFTER the session cannot be its real parent.
+pub(crate) fn orphan_chain(processes: &[Process], pid: u32) -> (bool, Vec<u32>) {
+    let by_pid: std::collections::HashMap<u32, &Process> =
+        processes.iter().map(|p| (p.pid, p)).collect();
+    let Some(root) = by_pid.get(&pid) else {
+        return (true, Vec::new());
+    };
+    let root_start = root.start.as_deref();
+    let mut cur = pid;
+    let mut launchers: Vec<u32> = Vec::new();
+    for _ in 0..32 {
+        let Some(p) = by_pid.get(&cur) else {
+            return (true, launchers); // dead or unknown ancestor → orphaned
+        };
+        if is_emulator(&p.name) {
+            // A live window hosts it — nothing to stop (the launchers the
+            // walk passed through stay with their live session).
+            return (false, Vec::new());
+        }
+        if let (Some(child), Some(parent)) = (root_start, p.start.as_deref()) {
+            if start_value(parent) > start_value(child) {
+                return (true, launchers); // recycled pid → the real parent died
+            }
+        }
+        if is_launcher(&p.name) {
+            launchers.push(cur);
+        }
+        match p.parent {
+            Some(pp) if pp != 0 && pp != cur => cur = pp,
+            // Top of the tree, all alive → hosted (an unnameable terminal,
+            // e.g. VS Code's pty host, or a daemon parent).
+            _ => return (false, Vec::new()),
+        }
+    }
+    (false, Vec::new()) // walked out of depth without a verdict → hosted
 }
 
 /// Best-effort terminate (the pool migration stop step). Returns true when
@@ -322,7 +479,7 @@ pub(crate) fn kill_process(pid: u32) -> bool {
     {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_TERMINATE, TerminateProcess,
+            OpenProcess, TerminateProcess, PROCESS_TERMINATE,
         };
         unsafe {
             let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
@@ -381,9 +538,19 @@ mod tests {
         claimed_sessions(&Process {
             pid: 1,
             name: name.into(),
+            parent: None,
             start: None,
             command: Some(command.into()),
         })
+    }
+    fn proc(pid: u32, name: &str, parent: Option<u32>, start: Option<&str>) -> Process {
+        Process {
+            pid,
+            name: name.into(),
+            parent,
+            start: start.map(str::to_string),
+            command: None,
+        }
     }
     #[test]
     fn hosts_prompts_and_fork_sources_never_own_a_session() {
@@ -420,5 +587,62 @@ mod tests {
             ["original"]
         );
         assert!(claims("claude.exe", "claude attach original").is_empty());
+    }
+
+    /// A live terminal emulator anywhere in the ancestry → hosted.
+    #[test]
+    fn orphan_chain_stops_at_a_live_terminal_emulator() {
+        let processes = vec![
+            proc(10, "claude.exe", Some(9), None),
+            proc(9, "agent-switch.exe", Some(8), None),
+            proc(8, "powershell.exe", Some(7), None),
+            proc(7, "WindowsTerminal.exe", Some(1), None),
+        ];
+        assert_eq!(orphan_chain(&processes, 10), (false, vec![]));
+    }
+
+    /// The window's shell died (VS Code closed unexpectedly): the chain hits
+    /// a dead pid before any emulator → orphaned, and the live launcher in
+    /// the way is reported so it is stopped together with the session.
+    #[test]
+    fn orphan_chain_detects_a_dead_shell_and_collects_live_launchers() {
+        let processes = vec![
+            proc(10, "claude.exe", Some(9), None),
+            proc(9, "agent-switch.exe", Some(8), None),
+            // powershell.exe (pid 8) died with the window and is NOT in the list.
+        ];
+        assert_eq!(orphan_chain(&processes, 10), (true, vec![9]));
+    }
+
+    /// A chain that stays alive to the top of the tree without a nameable
+    /// terminal (VS Code's pty host, a daemon parent) is hosted, not stale.
+    #[test]
+    fn orphan_chain_treats_an_alive_unnameable_chain_as_hosted() {
+        let processes = vec![
+            proc(10, "claude.exe", Some(9), None),
+            proc(9, "win-pty-agent.exe", Some(8), None),
+            proc(8, "Code.exe", Some(7), None),
+            proc(7, "explorer.exe", None, None),
+        ];
+        assert_eq!(orphan_chain(&processes, 10), (false, vec![]));
+    }
+
+    /// A recycled pid: a "parent" that started AFTER the session cannot be
+    /// its real parent — the real one died.
+    #[test]
+    fn orphan_chain_catches_a_recycled_parent_pid() {
+        let processes = vec![
+            proc(10, "claude.exe", Some(8), Some("500")),
+            // pid 8 was reused by a process started after claude.
+            proc(8, "cmd.exe", Some(1), Some("900")),
+        ];
+        assert_eq!(orphan_chain(&processes, 10), (true, vec![]));
+    }
+
+    /// A missing root pid is orphaned (nothing in the snapshot owns it).
+    #[test]
+    fn orphan_chain_of_an_unknown_pid_is_orphaned() {
+        let processes = vec![proc(1, "explorer.exe", None, None)];
+        assert_eq!(orphan_chain(&processes, 4242), (true, vec![]));
     }
 }

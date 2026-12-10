@@ -70,11 +70,9 @@ pub fn list_sessions(store: &ProfileStore) -> Result<Vec<Session>> {
     let mut out: Vec<Session> = if entries.len() <= PARALLEL_PARSE_MIN {
         entries
             .into_iter()
-            .filter_map(
-                |(path, engine, profile_id, home)| {
-                    session_from_file(&path, engine, &profile_id, &home)
-                },
-            )
+            .filter_map(|(path, engine, profile_id, home)| {
+                session_from_file(&path, engine, &profile_id, &home)
+            })
             .collect()
     } else {
         let workers = std::thread::available_parallelism()
@@ -220,7 +218,12 @@ fn home_session_files(home_root: &Path) -> Vec<(PathBuf, Engine, String)> {
 
 /// Parse one transcript file into a `Session`, filling in the profile id,
 /// engine, home dir and file mtime. Returns `None` for an unparseable file.
-fn session_from_file(path: &Path, engine: Engine, profile_id: &str, home: &Path) -> Option<Session> {
+fn session_from_file(
+    path: &Path,
+    engine: Engine,
+    profile_id: &str,
+    home: &Path,
+) -> Option<Session> {
     let session = match engine {
         Engine::Claude => parse_claude_session(path),
         Engine::Codex => parse_codex_session(path),
@@ -318,13 +321,56 @@ pub fn set_title(store: &ProfileStore, session_id: &str, title: &str) -> Result<
 
 pub use crate::session_activity::{
     clear_open_lock, mark_session_open, open_lock_path, open_session_ids, session_activities,
-    session_is_open, SessionActivity, SessionOpenGuard,
+    session_is_open, stop_stale_owner, SessionActivity, SessionOpenGuard, StoppedOwner,
 };
 
 /// A background owner must be attached, never resumed into a second writer.
 /// Called again at launch time; the GUI's last poll is only a display hint.
+///
+/// A Running / Starting / Unknown session may be held by a STALE owner — the
+/// CLI a window that died unexpectedly left running (the VS Code dead loop).
+/// The takeover stops that owner and prunes the launch lock so every reopen
+/// succeeds; only a live, hosted owner still blocks with "already open".
 pub fn resume_arguments(store: &ProfileStore, id: &str, engine: Engine) -> Result<Vec<String>> {
-    resume_arguments_for(session_activities(store).get(id), id, engine)
+    resume_arguments_with(store, id, engine).map(|(args, _)| args)
+}
+
+/// Like [`resume_arguments`], but also reports what a takeover had to stop
+/// — the CLI prints it so the reopen is not a silent mystery.
+pub fn resume_arguments_with(
+    store: &ProfileStore,
+    id: &str,
+    engine: Engine,
+) -> Result<(Vec<String>, Option<StoppedOwner>)> {
+    let activity = session_activities(store).get(id);
+    match activity {
+        SessionActivity::Running | SessionActivity::Starting | SessionActivity::Unknown => {
+            match stop_stale_owner(store, id) {
+                Some(report) => {
+                    if !report.is_empty() {
+                        crate::logging::info(&format!(
+                            "resume {id}: took over a stale owner — {}",
+                            report.describe()
+                        ));
+                    }
+                    Ok((default_resume_args(id, engine), Some(report)))
+                }
+                None => Err(Error::Other(
+                    "session already open or starting / 会话正在运行或启动中".into(),
+                )),
+            }
+        }
+        other => resume_arguments_for(other, id, engine).map(|args| (args, None)),
+    }
+}
+
+/// The engine's default resume arguments: claude → `--resume <id>`,
+/// codex → `resume <id>`.
+fn default_resume_args(id: &str, engine: Engine) -> Vec<String> {
+    match engine {
+        Engine::Claude => vec!["--resume".to_string(), id.to_string()],
+        Engine::Codex => vec!["resume".to_string(), id.to_string()],
+    }
 }
 
 /// Identify a resume request before taking its exclusive launch guard.
@@ -354,10 +400,7 @@ fn resume_arguments_for(
         SessionActivity::Background { attach_id } if engine == Engine::Claude => {
             Ok(vec!["attach".into(), attach_id])
         }
-        SessionActivity::Closed => Ok(match engine {
-            Engine::Claude => vec!["--resume".into(), id.into()],
-            Engine::Codex => vec!["resume".into(), id.into()],
-        }),
+        SessionActivity::Closed => Ok(default_resume_args(id, engine)),
         SessionActivity::Unknown => Err(Error::Other("cannot verify session ownership; retry after checking the running CLI / 无法确认会话状态，请检查运行中的 CLI 后重试".into())),
         _ => Err(Error::Other("session already open or starting / 会话正在运行或启动中".into())),
     }
@@ -368,9 +411,15 @@ fn resume_arguments_for(
 /// the session id are ever removed; returns how many files were deleted.
 pub fn delete_session(store: &ProfileStore, session_id: &str) -> Result<usize> {
     if session_is_open(store, session_id) {
-        return Err(Error::Other(
-            "cannot delete a running, starting, or unverified session".into(),
-        ));
+        // A window that died unexpectedly can still "own" the transcript:
+        // take it over (stop the orphaned owner, prune the lock) before
+        // refusing.
+        stop_stale_owner(store, session_id);
+        if session_is_open(store, session_id) {
+            return Err(Error::Other(
+                "cannot delete a running, starting, or unverified session".into(),
+            ));
+        }
     }
     let _ = store.ensure_runtime_root();
     let mut removed = 0usize;
@@ -925,11 +974,7 @@ mod tests {
         };
         store.save(&profile, None).unwrap();
         // Transcript lives in the COMPACT-named home (the 0.4.10 layout).
-        seed_claude_session(
-            &store,
-            &crate::runtime::compact_home_name(id),
-            "sess-1",
-        );
+        seed_claude_session(&store, &crate::runtime::compact_home_name(id), "sess-1");
         // A legacy full-id dir (pre-migration leftovers) must resolve too.
         seed_claude_session(&store, id, "sess-2");
 
@@ -988,9 +1033,18 @@ mod tests {
             .map(|s| (s.session_id.as_str(), s.home.as_path()))
             .collect();
         let rt = store.runtime_dir();
-        assert_eq!(by_id.get("sess-1").copied(), Some(rt.join(&compact).as_path()));
-        assert_eq!(by_id.get("sess-2").copied(), Some(rt.join(&compact).as_path()));
-        assert_eq!(by_id.get("sess-3").copied(), Some(rt.join("orphan-home").as_path()));
+        assert_eq!(
+            by_id.get("sess-1").copied(),
+            Some(rt.join(&compact).as_path())
+        );
+        assert_eq!(
+            by_id.get("sess-2").copied(),
+            Some(rt.join(&compact).as_path())
+        );
+        assert_eq!(
+            by_id.get("sess-3").copied(),
+            Some(rt.join("orphan-home").as_path())
+        );
         // The home is the pool dir itself — resuming must launch the CLI
         // inside it, and the engine dir is right there.
         for s in &sessions {

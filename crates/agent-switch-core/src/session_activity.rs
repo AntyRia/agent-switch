@@ -7,7 +7,7 @@ use crate::{
     session_process::{self, Snapshot},
 };
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,7 +94,10 @@ impl SessionOpenGuard {
             .open(&guard.path)
             .map_err(|_| Error::Other("session already open or starting".into()))?;
         use std::io::Write;
-        let written = file.write_all(serde_json::json!({"opened_at": SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs(), "launch_id": guard.token}).to_string().as_bytes());
+        // `launcher_pid` lets a later resume tell a stale lock (its launcher
+        // died — the window was killed) from a fresh one that is still
+        // starting, without waiting out the 60 s grace.
+        let written = file.write_all(serde_json::json!({"opened_at": SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs(), "launch_id": guard.token, "launcher_pid": std::process::id()}).to_string().as_bytes());
         if let Err(error) = written {
             drop(file);
             let _ = std::fs::remove_file(&guard.path);
@@ -173,72 +176,36 @@ fn inspect(store: &ProfileStore, snapshot: Snapshot) -> SessionActivities {
         }
     }
     // Read only session ownership metadata. Never read job providerEnv or keys.
-    // Every pool root is scanned: a home left in the 0.4.9 `runtime/` dir
-    // still owns its running session.
-    let _ = store.ensure_runtime_root(); // migrate a 0.4.9 `runtime/` root once
-    for root in store.pool_roots() {
-        if let Ok(profiles) = std::fs::read_dir(&root) {
-            for profile in profiles.flatten() {
-                let Ok(records) = std::fs::read_dir(profile.path().join(".claude/sessions"))
-                else {
-                    continue;
-                };
-                for record in records.flatten() {
-                    if record.path().extension().and_then(|e| e.to_str()) != Some("json") {
-                        continue;
-                    }
-                    let Some(value) = std::fs::read_to_string(record.path())
-                        .ok()
-                        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                    else {
-                        continue;
-                    };
-                    let Some(id) = value["sessionId"].as_str().filter(|id| valid_id(id)) else {
-                        continue;
-                    };
-                    let Some(pid) = value["pid"].as_u64().and_then(|p| u32::try_from(p).ok())
-                    else {
-                        continue;
-                    };
-                    let Some(process) = snapshot
-                        .processes
-                        .iter()
-                        .find(|p| p.pid == pid && session_process::is_agent(&p.name))
-                    else {
-                        continue;
-                    };
-                    let claimed = session_process::claimed_sessions(process);
-                    if !claimed.is_empty() && !claimed.iter().any(|claimed| claimed == id) {
-                        continue;
-                    }
-                    let identity = match (
-                        value["procStart"].as_str(),
-                        process.start.as_deref(),
-                    ) {
-                        (Some(recorded), Some(actual)) => recorded == actual,
-                        _ => claimed.iter().any(|claimed| claimed == id),
-                    };
-                    if !identity {
-                        if process.start.is_none() {
-                            states.entry(id.into()).or_insert(SessionActivity::Unknown);
-                        }
-                        continue;
-                    }
-                    let background = matches!(value["kind"].as_str(), Some("bg" | "background"));
-                    let state = if background {
-                        let attach_id = value["jobId"]
-                            .as_str()
-                            .filter(|id| valid_id(id))
-                            .unwrap_or(id)
-                            .to_string();
-                        SessionActivity::Background { attach_id }
-                    } else {
-                        SessionActivity::Running
-                    };
-                    states.insert(id.to_string(), state);
-                }
-            }
+    for record in session_records(store) {
+        let id = record.session_id;
+        let Some(process) = snapshot
+            .processes
+            .iter()
+            .find(|p| p.pid == record.pid && session_process::is_agent(&p.name))
+        else {
+            continue;
+        };
+        let claimed = session_process::claimed_sessions(process);
+        if !claimed.is_empty() && !claimed.iter().any(|claimed| *claimed == id) {
+            continue;
         }
+        let identity = match (record.proc_start.as_deref(), process.start.as_deref()) {
+            (Some(recorded), Some(actual)) => recorded == actual,
+            _ => claimed.iter().any(|claimed| claimed == &id),
+        };
+        if !identity {
+            if process.start.is_none() {
+                states.entry(id).or_insert(SessionActivity::Unknown);
+            }
+            continue;
+        }
+        let state = if record.background {
+            let attach_id = record.job_id.unwrap_or_else(|| id.clone());
+            SessionActivity::Background { attach_id }
+        } else {
+            SessionActivity::Running
+        };
+        states.insert(id, state);
     }
     if let Ok(locks) = std::fs::read_dir(store.root.join("sessions-open")) {
         for entry in locks.flatten() {
@@ -293,6 +260,211 @@ pub fn open_session_ids(store: &ProfileStore) -> HashSet<String> {
     session_activities(store).open_ids()
 }
 
+// ---------------------------------------------------------------------------
+// Registry records + takeover: a window killed mid-session (VS Code closed
+// unexpectedly) leaves its CLI running with a dead shell above it. The
+// resume path stops that stale owner instead of failing forever.
+// ---------------------------------------------------------------------------
+
+/// One claude registry record: `.claude/sessions/*.json` under a profile
+/// home — the live session → process mapping Claude writes while running.
+struct SessionRecord {
+    session_id: String,
+    pid: u32,
+    proc_start: Option<String>,
+    background: bool,
+    job_id: Option<String>,
+}
+
+/// Every registry record across every pool root (a home left in the 0.4.9
+/// `runtime/` dir still owns its running session). Read-only: never the job
+/// providerEnv or keys. Corrupt / foreign records are skipped.
+fn session_records(store: &ProfileStore) -> Vec<SessionRecord> {
+    let _ = store.ensure_runtime_root(); // migrate a 0.4.9 `runtime/` root once
+    let mut out = Vec::new();
+    for root in store.pool_roots() {
+        let Ok(profiles) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for profile in profiles.flatten() {
+            let Ok(records) = std::fs::read_dir(profile.path().join(".claude/sessions")) else {
+                continue;
+            };
+            for record in records.flatten() {
+                if record.path().extension().and_then(|e| e.to_str()) != Some("json") {
+                    continue;
+                }
+                let Some(value) = std::fs::read_to_string(record.path())
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                else {
+                    continue;
+                };
+                let Some(session_id) = value["sessionId"].as_str().filter(|id| valid_id(id)) else {
+                    continue;
+                };
+                let Some(pid) = value["pid"].as_u64().and_then(|p| u32::try_from(p).ok()) else {
+                    continue;
+                };
+                out.push(SessionRecord {
+                    session_id: session_id.to_string(),
+                    pid,
+                    proc_start: value["procStart"].as_str().map(str::to_string),
+                    background: matches!(value["kind"].as_str(), Some("bg" | "background")),
+                    job_id: value["jobId"]
+                        .as_str()
+                        .filter(|id| valid_id(id))
+                        .map(str::to_string),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// What a takeover stopped — logged, never shown raw.
+#[derive(Debug, Default)]
+pub struct StoppedOwner {
+    /// (pid, name) of every process that was terminated.
+    pub killed: Vec<(u32, String)>,
+    /// True when a stale open lock had to be removed.
+    pub lock_pruned: bool,
+}
+
+impl StoppedOwner {
+    /// True when nothing had to be stopped (the session was already free).
+    pub fn is_empty(&self) -> bool {
+        self.killed.is_empty() && !self.lock_pruned
+    }
+    /// One line for the log: "claude.exe (pid 4242), pruned a stale open lock".
+    pub fn describe(&self) -> String {
+        let mut parts: Vec<String> = self
+            .killed
+            .iter()
+            .map(|(pid, name)| format!("{name} (pid {pid})"))
+            .collect();
+        if self.lock_pruned {
+            parts.push("pruned a stale open lock".into());
+        }
+        parts.join(", ")
+    }
+}
+
+/// Take over a session whose recorded owner is stale: stop the orphaned
+/// owner processes and prune the launch lock, so the session reopens instead
+/// of failing forever with "session already open" — the dead loop a killed
+/// window used to leave behind.
+///
+/// Returns `Some(report)` when the caller may proceed with a fresh resume
+/// (even when nothing had to be killed: an unverifiable session with no
+/// owner is resumable), `None` when a live, hosted owner still holds it.
+pub fn stop_stale_owner(store: &ProfileStore, id: &str) -> Option<StoppedOwner> {
+    stop_stale_owner_with(store, id, &session_process::snapshot())
+}
+
+/// The takeover against a given snapshot (tests inject one; the public
+/// entrypoint always scans the live process table).
+pub(crate) fn stop_stale_owner_with(
+    store: &ProfileStore,
+    id: &str,
+    snapshot: &Snapshot,
+) -> Option<StoppedOwner> {
+    let mut report = StoppedOwner::default();
+
+    // Owner candidates: (a) processes whose command line claims the id,
+    // (b) live claude registry records pointing at the id (a background or
+    // freshly started session whose command line carries no resume flag).
+    let mut owners: Vec<u32> = Vec::new();
+    for process in &snapshot.processes {
+        if session_process::claimed_sessions(process)
+            .iter()
+            .any(|c| c == id)
+            && !owners.contains(&process.pid)
+        {
+            owners.push(process.pid);
+        }
+    }
+    for record in session_records(store) {
+        if record.session_id != id {
+            continue;
+        }
+        let Some(process) = snapshot
+            .processes
+            .iter()
+            .find(|p| p.pid == record.pid && session_process::is_agent(&p.name))
+        else {
+            continue;
+        };
+        // A record whose process was recycled (start time disagrees) is stale.
+        if let (Some(recorded), Some(actual)) =
+            (record.proc_start.as_deref(), process.start.as_deref())
+        {
+            if recorded != actual {
+                continue;
+            }
+        }
+        if !owners.contains(&record.pid) {
+            owners.push(record.pid);
+        }
+    }
+
+    // Stop the orphaned owners and the launchers standing between them and
+    // the dead window; a hosted owner (a live terminal) is left alone.
+    for pid in owners.clone() {
+        let (orphaned, launchers) = session_process::orphan_chain(&snapshot.processes, pid);
+        if !orphaned {
+            continue;
+        }
+        for stop in std::iter::once(pid).chain(launchers) {
+            let name = snapshot
+                .processes
+                .iter()
+                .find(|p| p.pid == stop)
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+            if session_process::kill_process(stop) {
+                report.killed.push((stop, name));
+            }
+        }
+    }
+
+    // The open lock belongs to this session's launch. Prune it when its
+    // launcher died (otherwise it blocks every reopen for the whole 60 s
+    // grace) or an owner had to be stopped.
+    let lock_path = open_lock_path(store, id);
+    if lock_path.exists() {
+        let launcher_gone = read_lock_launcher_pid(&lock_path)
+            .map(|pid| !session_process::is_alive(pid))
+            .unwrap_or(true);
+        if !report.killed.is_empty() || launcher_gone {
+            if std::fs::remove_file(&lock_path).is_ok() {
+                report.lock_pruned = true;
+            }
+        }
+    }
+
+    if report.is_empty() && !owners.is_empty() {
+        // Every owner is alive and hosted by a live terminal — the session is
+        // genuinely open somewhere; the caller keeps its "already open"
+        // error instead of silently starting a second writer.
+        return None;
+    }
+    Some(report)
+}
+
+/// The `launcher_pid` of an open lock. None for locks written before the
+/// field existed — treated as gone, so an old lock never blocks a takeover.
+fn read_lock_launcher_pid(path: &Path) -> Option<u32> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| {
+            v["launcher_pid"]
+                .as_u64()
+                .and_then(|p| u32::try_from(p).ok())
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +485,7 @@ mod tests {
             processes: vec![Process {
                 pid: 42,
                 name: "claude.exe".into(),
+                parent: None,
                 start: Some("100".into()),
                 command: Some("claude --session-id current --fork-session --resume source".into()),
             }],
@@ -384,6 +557,122 @@ mod tests {
         assert!(SessionOpenGuard::acquire(&store, "../escape").is_err());
         let _ = std::fs::remove_dir_all(store.root);
     }
+    fn proc(
+        pid: u32,
+        name: &str,
+        parent: Option<u32>,
+        start: Option<&str>,
+        command: Option<&str>,
+    ) -> Process {
+        Process {
+            pid,
+            name: name.into(),
+            parent,
+            start: start.map(str::to_string),
+            command: command.map(str::to_string),
+        }
+    }
+
+    /// An orphaned owner (its shell died with the window) is stopped and the
+    /// launch lock pruned — the reopen succeeds instead of dead-looping.
+    #[test]
+    fn takeover_stops_an_orphaned_owner_and_prunes_the_lock() {
+        let store = store();
+        std::fs::create_dir_all(store.root.join("sessions-open")).unwrap();
+        std::fs::write(
+            open_lock_path(&store, "stale"),
+            serde_json::json!({"opened_at": 0, "launch_id": "x", "launcher_pid": 999999999})
+                .to_string(),
+        )
+        .unwrap();
+        // claude.exe (pid 4242) claims "stale"; its shell (pid 8) is gone.
+        let snap = Snapshot {
+            complete: true,
+            processes: vec![proc(
+                4242,
+                "claude.exe",
+                Some(8),
+                Some("100"),
+                Some("claude --resume stale"),
+            )],
+        };
+        let report = stop_stale_owner_with(&store, "stale", &snap).expect("proceed");
+        assert!(report.killed.iter().any(|(pid, _)| *pid == 4242));
+        assert!(report.lock_pruned);
+        assert!(!open_lock_path(&store, "stale").exists());
+        let _ = std::fs::remove_dir_all(store.root);
+    }
+
+    /// A live terminal emulator hosting the owner → the session stays open
+    /// (the caller keeps its "already open" error).
+    #[test]
+    fn takeover_blocks_while_a_live_terminal_hosts_the_owner() {
+        let store = store();
+        let snap = Snapshot {
+            complete: true,
+            processes: vec![
+                proc(
+                    10,
+                    "claude.exe",
+                    Some(9),
+                    Some("100"),
+                    Some("claude --resume hosted"),
+                ),
+                proc(9, "powershell.exe", Some(7), Some("90"), None),
+                proc(7, "WindowsTerminal.exe", Some(1), Some("50"), None),
+            ],
+        };
+        assert!(stop_stale_owner_with(&store, "hosted", &snap).is_none());
+        let _ = std::fs::remove_dir_all(store.root);
+    }
+
+    /// A fresh lock whose launcher is still alive means "starting" — the
+    /// takeover leaves it alone.
+    #[test]
+    fn takeover_keeps_a_lock_whose_launcher_is_alive() {
+        let store = store();
+        std::fs::create_dir_all(store.root.join("sessions-open")).unwrap();
+        std::fs::write(
+            open_lock_path(&store, "starting"),
+            serde_json::json!({"opened_at": 0, "launch_id": "x", "launcher_pid": std::process::id()})
+                .to_string(),
+        )
+        .unwrap();
+        let snap = Snapshot {
+            complete: true,
+            processes: vec![],
+        };
+        let report = stop_stale_owner_with(&store, "starting", &snap).expect("proceeds to acquire");
+        assert!(report.is_empty());
+        assert!(open_lock_path(&store, "starting").exists());
+        let _ = std::fs::remove_dir_all(store.root);
+    }
+
+    /// A lock whose launcher died (the window was killed) is pruned even
+    /// when no owner process survives — the 60 s grace no longer applies.
+    #[test]
+    fn takeover_prunes_a_lock_whose_launcher_died() {
+        let store = store();
+        std::fs::create_dir_all(store.root.join("sessions-open")).unwrap();
+        // A definitely-dead pid: far above every platform's pid space, so
+        // no recycled process can answer for it (a just-reaped pid could).
+        let dead_pid = 999_999_999u32;
+        std::fs::write(
+            open_lock_path(&store, "orphan-lock"),
+            serde_json::json!({"opened_at": 0, "launch_id": "x", "launcher_pid": dead_pid})
+                .to_string(),
+        )
+        .unwrap();
+        let snap = Snapshot {
+            complete: true,
+            processes: vec![],
+        };
+        let report = stop_stale_owner_with(&store, "orphan-lock", &snap).expect("proceed");
+        assert!(report.lock_pruned);
+        assert!(!open_lock_path(&store, "orphan-lock").exists());
+        let _ = std::fs::remove_dir_all(store.root);
+    }
+
     #[test]
     fn failed_cli_releases_its_lock_even_if_the_terminal_remains_open() {
         let store = store();
