@@ -317,10 +317,10 @@ agent-switch cleanup
 agent-switch logs 80
 ```
 
-会话的窗口意外关闭（终端被杀、VS Code 会话中途退出）时，恢复会**接管**：
-停掉残留的 CLI 进程、清掉过期的打开锁，会话直接重开——不会再陷入
-`session already open` 的死循环。这条提示现在只会出现在会话确实还开在
-某个看得见的终端里时。
+恢复会话时一律**接管**：旧的 CLI 进程——连同它拉起的一切（native 二进制、
+daemon、工具子进程）——被停掉、过期打开锁被清掉，会话直接重开。原窗口是
+意外死掉（VS Code 中途关闭、SSH 断开）还是仍开在某处都不要紧：新的打开
+总是生效，不会再陷入 `session already open` 的死循环。
 
 ### 启动之后（TUI 内）
 
@@ -569,9 +569,9 @@ claude 的官方配置：`type = "official"`、
 - **`Codex CLI not found.` / `Claude CLI not found.`** —— 该 profile
   对应的底层 CLI 未安装。按提示执行打印出的 `npm install -g …` 命令
   后重试（GUI：在「关于」页或启动弹窗中点击 *重新检测*）。
-- **`session already open`** —— 该会话的终端仍开着。关闭那个终端窗口
-  后再恢复。（窗口*意外死掉*的会话不会触发这条提示：恢复时会自动接管
-  残留进程并直接重开会话。）
+- **`session already open`** —— 该会话还在*启动中*（CLI 尚未拉起），或
+  上一个 owner 扛过了接管。稍后重试即可。已稳定的会话不会触发这条提示：
+  恢复时会停掉旧进程树并直接重开会话。
 - **连通性测试失败** —— 检查 `provider.base_url`（codex 通常以 `/v1`
   结尾，claude 通常不带）、API Key，以及该模型 id 是否在服务端存在
   （`agent-switch models <id>`）。

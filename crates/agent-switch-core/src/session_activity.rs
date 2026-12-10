@@ -343,6 +343,12 @@ impl StoppedOwner {
             .iter()
             .map(|(pid, name)| format!("{name} (pid {pid})"))
             .collect();
+        // A takeover stops a whole process tree; the note stays readable.
+        if parts.len() > 3 {
+            let extra = parts.len() - 3;
+            parts.truncate(3);
+            parts.push(format!("+{extra} more"));
+        }
         if self.lock_pruned {
             parts.push(crate::lang::t("清掉了过期的打开锁", "pruned a stale open lock").into());
         }
@@ -408,14 +414,27 @@ pub(crate) fn stop_stale_owner_with(
         }
     }
 
-    // Stop the orphaned owners and the launchers standing between them and
-    // the dead window; a hosted owner (a live terminal) is left alone.
+    // Stop EVERY recorded owner — a new open takes the session over, and
+    // "hosted vs orphaned" is not a distinction worth adjudicating here: a
+    // VS Code window that closed unexpectedly leaves the old CLI alive
+    // under a persistent server pty (its chain reaches systemd with every
+    // process alive, yet the window the user sees is long gone). The stop
+    // covers the owner's whole subtree (killing the npm shim must not leave
+    // the native CLI writing the transcript) and the agent-switch launchers
+    // in its ancestry.
     for pid in owners.clone() {
-        let (orphaned, launchers) = session_process::orphan_chain(&snapshot.processes, pid);
-        if !orphaned {
-            continue;
+        let (_, launchers) = session_process::orphan_chain(&snapshot.processes, pid);
+        let mut stops: Vec<u32> = Vec::new();
+        let mut seen = HashSet::new();
+        for stop in session_process::descendant_tree(&snapshot, pid)
+            .into_iter()
+            .chain(launchers)
+        {
+            if seen.insert(stop) {
+                stops.push(stop);
+            }
         }
-        for stop in std::iter::once(pid).chain(launchers) {
+        for stop in stops {
             let name = snapshot
                 .processes
                 .iter()
@@ -603,26 +622,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(store.root);
     }
 
-    /// A live terminal emulator hosting the owner → the session stays open
-    /// (the caller keeps its "already open" error).
+    /// A live terminal emulator in the ancestry no longer protects the
+    /// owner: a new open takes the session over — the owner, its whole
+    /// subtree and the agent-switch launchers in its chain are stopped,
+    /// while the terminal's own chain stays alive.
     #[test]
-    fn takeover_blocks_while_a_live_terminal_hosts_the_owner() {
+    fn takeover_stops_a_hosted_owner_too() {
         let store = store();
+        // Pids near u32::MAX: dead on every platform, so each kill reports
+        // success (a low pid could name a live, unkillable system process).
+        let (owner, launcher, shell, term, child, grandchild) = (
+            4_294_967_290u32,
+            4_294_967_291,
+            4_294_967_292,
+            4_294_967_293,
+            4_294_967_294,
+            u32::MAX,
+        );
         let snap = Snapshot {
             complete: true,
             processes: vec![
                 proc(
-                    10,
+                    owner,
                     "claude.exe",
-                    Some(9),
+                    Some(launcher),
                     Some("100"),
                     Some("claude --resume hosted"),
                 ),
-                proc(9, "powershell.exe", Some(7), Some("90"), None),
-                proc(7, "WindowsTerminal.exe", Some(1), Some("50"), None),
+                proc(launcher, "agent-switch.exe", Some(shell), Some("95"), None),
+                proc(shell, "powershell.exe", Some(term), Some("90"), None),
+                proc(term, "WindowsTerminal.exe", Some(1), Some("50"), None),
+                proc(child, "codex.exe", Some(owner), Some("101"), None), // the owner's child
+                proc(grandchild, "codex.exe", Some(child), Some("102"), None), // its grandchild
             ],
         };
-        assert!(stop_stale_owner_with(&store, "hosted", &snap).is_none());
+        let report = stop_stale_owner_with(&store, "hosted", &snap).expect("proceed");
+        let killed: Vec<u32> = report.killed.iter().map(|(pid, _)| *pid).collect();
+        // The owner, its whole subtree and the launcher in the chain.
+        assert!(killed.contains(&owner), "owner: {killed:?}");
+        assert!(killed.contains(&child), "child: {killed:?}");
+        assert!(killed.contains(&grandchild), "grandchild: {killed:?}");
+        assert!(killed.contains(&launcher), "launcher: {killed:?}");
+        // The terminal's own chain is NOT killed.
+        assert!(!killed.contains(&shell), "powershell must live: {killed:?}");
+        assert!(!killed.contains(&term), "terminal must live: {killed:?}");
         let _ = std::fs::remove_dir_all(store.root);
     }
 

@@ -352,11 +352,12 @@ agent-switch cleanup
 agent-switch logs 80
 ```
 
-Resuming a session whose window died unexpectedly (the terminal was killed,
-VS Code closed mid-session) **takes it over**: the stale CLI process is
-stopped and the conversation reopens — the resume never dead-locks on
-`session already open`. That message now only appears when the session is
-genuinely open in a terminal you can still see.
+Resuming a session **takes it over**: the old CLI process — and everything
+it spawned (native binary, daemon, tool children) — is stopped, the open
+lock is cleared, and the conversation reopens. It does not matter whether
+the original window died unexpectedly (VS Code closed mid-session, SSH
+dropped) or is still open somewhere: a new open always wins, so the resume
+never dead-locks on `session already open`.
 
 ### After launch (inside the TUI)
 
@@ -634,10 +635,10 @@ codex / claude) live in [`examples/`](examples/).
   for that profile is not installed. Install it with the printed `npm
   install -g …` command, then retry (the GUI: press *Re-check* on the About
   page or in the launch dialog).
-- **`session already open`** — the session's terminal is still running.
-  Close that terminal window, then resume. (A session whose window *died*
-  does not produce this message: resuming takes the stale process over and
-  reopens the conversation directly.)
+- **`session already open`** — the session is still *starting* (its CLI has
+  not spawned yet), or its previous owner survived the takeover. Retry in a
+  moment. A settled session does not produce this message: resuming stops
+  the old process tree and reopens the conversation directly.
 - **Connection test fails** — check `provider.base_url` (codex usually ends
   in `/v1`, claude usually does not), the API key, and whether the model id
   exists on that server (`agent-switch models <id>`).

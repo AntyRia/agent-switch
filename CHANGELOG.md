@@ -53,16 +53,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Reopening a session whose window died takes it over instead of
-  dead-looping.** A VS Code window closed mid-session used to leave its CLI
-  running with a dead shell above it: the session stayed "open" forever and
-  every resume failed with `session already open`. The resume path now
-  walks the owner's process ancestry (pid → parent, with a pid-recycling
-  guard), stops the orphaned agent — and the agent-switch launcher in its
-  chain — prunes a launch lock whose launcher died, and reopens the
-  conversation, with a one-line note when something had to be stopped. Only
-  a session genuinely hosted by a live terminal still reports "already
-  open"; the same takeover applies to deleting a session.
+- **Reopening a session takes it over instead of dead-looping.** A VS Code
+  window closed mid-session used to leave its CLI running: the session
+  stayed "open" forever and every resume failed with `session already
+  open`. The resume path now stops the recorded owner unconditionally —
+  the owner's whole process tree (npm shim → native CLI → daemon, so no
+  layer keeps writing behind the takeover) plus the agent-switch launcher
+  in its ancestry — prunes a launch lock whose launcher died, and reopens
+  the conversation, with a one-line note when something had to be stopped.
+  The old "orphaned vs hosted" ancestry check is gone from the decision:
+  a VS Code window that closed leaves the CLI alive under a *persistent
+  server pty* whose chain reaches systemd with every process alive, and
+  that tree now goes down with the reopen. `session already open` only
+  survives for a session still starting; the same takeover applies to
+  deleting a session.
 - **`test` leads with the context.** Profile / endpoint / model print
   before the verdict, and the verdict line carries the check's detail (the
   connected URL, or "nothing to test" for a keyless official login) instead

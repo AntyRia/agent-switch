@@ -327,10 +327,10 @@ pub use crate::session_activity::{
 /// A background owner must be attached, never resumed into a second writer.
 /// Called again at launch time; the GUI's last poll is only a display hint.
 ///
-/// A Running / Starting / Unknown session may be held by a STALE owner — the
-/// CLI a window that died unexpectedly left running (the VS Code dead loop).
-/// The takeover stops that owner and prunes the launch lock so every reopen
-/// succeeds; only a live, hosted owner still blocks with "already open".
+/// A session's recorded owner is stopped on resume — a new open takes it
+/// over (the VS Code dead loop is gone for good). Only a lock whose
+/// launcher is still alive ("starting") or an owner that survived the stop
+/// blocks with "already open".
 pub fn resume_arguments(store: &ProfileStore, id: &str, engine: Engine) -> Result<Vec<String>> {
     resume_arguments_with(store, id, engine).map(|(args, _)| args)
 }

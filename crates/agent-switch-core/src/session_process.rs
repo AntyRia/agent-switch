@@ -420,21 +420,54 @@ fn start_value(start: &str) -> u128 {
     start.trim().parse().unwrap_or(0)
 }
 
+/// Every process in the subtree rooted at `root` (root first, then its
+/// descendants). An agent CLI is a process TREE — the npm shim, the native
+/// binary it spawns, the app-server daemon, tool children — and a takeover
+/// must stop the whole tree, not just the claimed process: killing the
+/// shim alone would leave the real worker writing the transcript.
+pub(crate) fn descendant_tree(snapshot: &Snapshot, root: u32) -> Vec<u32> {
+    let mut children: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    for p in &snapshot.processes {
+        if let Some(pp) = p.parent {
+            children.entry(pp).or_default().push(p.pid);
+        }
+    }
+    let mut out = vec![root];
+    let mut stack = vec![root];
+    let mut seen: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    seen.insert(root);
+    while let Some(cur) = stack.pop() {
+        if let Some(kids) = children.get(&cur) {
+            for kid in kids {
+                if seen.insert(*kid) {
+                    out.push(*kid);
+                    stack.push(*kid);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Walk a process's ancestor chain and decide whether it still has a live
 /// terminal hosting it. Returns `(orphaned, launchers)`:
 ///
-/// - **hosted** — a live terminal emulator (the window) is an ancestor; the
-///   session is visibly open somewhere and a second writer would collide.
+/// - **hosted** — a live terminal emulator (the window) is an ancestor.
 /// - **orphaned** — the chain hits a dead pid (its window/pty died — the
 ///   "VS Code closed unexpectedly" case) or a recycled pid before any
-///   emulator. `launchers` are the live agent-switch/ags ancestors found on
-///   the way: they belong to the same dead session and are stopped with it.
+///   emulator.
+///
+/// `launchers` are the live agent-switch/ags ancestors found on the way —
+/// returned for BOTH verdicts: they belong to the session's own process
+/// tree, so a takeover stops them alongside the owner (a hosted stop still
+/// collects them). The verdict itself only feeds the caller's bookkeeping;
+/// the resume path stops every recorded owner either way.
 ///
 /// A chain that stays alive to the top of the tree without an emulator
-/// (VS Code's pty host, a daemon parent) counts as hosted — the walk cannot
-/// name that window, but nothing in it died, so nothing is stale. A pid
-/// recycled by the OS is caught by comparing creation times: a "parent" that
-/// started AFTER the session cannot be its real parent.
+/// (VS Code's pty host, a daemon parent, a persistent server pty) counts as
+/// hosted — the walk cannot name that window. A pid recycled by the OS is
+/// caught by comparing creation times: a "parent" that started AFTER the
+/// session cannot be its real parent.
 pub(crate) fn orphan_chain(processes: &[Process], pid: u32) -> (bool, Vec<u32>) {
     let by_pid: std::collections::HashMap<u32, &Process> =
         processes.iter().map(|p| (p.pid, p)).collect();
@@ -449,9 +482,9 @@ pub(crate) fn orphan_chain(processes: &[Process], pid: u32) -> (bool, Vec<u32>) 
             return (true, launchers); // dead or unknown ancestor → orphaned
         };
         if is_emulator(&p.name) {
-            // A live window hosts it — nothing to stop (the launchers the
-            // walk passed through stay with their live session).
-            return (false, Vec::new());
+            // A live window hosts it — but the launchers collected on the
+            // way belong to this session's tree and come back with it.
+            return (false, launchers);
         }
         if let (Some(child), Some(parent)) = (root_start, p.start.as_deref()) {
             if start_value(parent) > start_value(child) {
@@ -465,10 +498,10 @@ pub(crate) fn orphan_chain(processes: &[Process], pid: u32) -> (bool, Vec<u32>) 
             Some(pp) if pp != 0 && pp != cur => cur = pp,
             // Top of the tree, all alive → hosted (an unnameable terminal,
             // e.g. VS Code's pty host, or a daemon parent).
-            _ => return (false, Vec::new()),
+            _ => return (false, launchers),
         }
     }
-    (false, Vec::new()) // walked out of depth without a verdict → hosted
+    (false, launchers) // walked out of depth without a verdict → hosted
 }
 
 /// Best-effort terminate (the pool migration stop step). Returns true when
@@ -589,7 +622,9 @@ mod tests {
         assert!(claims("claude.exe", "claude attach original").is_empty());
     }
 
-    /// A live terminal emulator anywhere in the ancestry → hosted.
+    /// A live terminal emulator anywhere in the ancestry → hosted. The
+    /// agent-switch launcher in the way is still reported (a takeover stops
+    /// it alongside the owner, hosted or not).
     #[test]
     fn orphan_chain_stops_at_a_live_terminal_emulator() {
         let processes = vec![
@@ -598,7 +633,7 @@ mod tests {
             proc(8, "powershell.exe", Some(7), None),
             proc(7, "WindowsTerminal.exe", Some(1), None),
         ];
-        assert_eq!(orphan_chain(&processes, 10), (false, vec![]));
+        assert_eq!(orphan_chain(&processes, 10), (false, vec![9]));
     }
 
     /// The window's shell died (VS Code closed unexpectedly): the chain hits
