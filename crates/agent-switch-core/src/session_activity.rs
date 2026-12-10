@@ -413,6 +413,7 @@ pub(crate) fn stop_stale_owner_with(
             owners.push(record.pid);
         }
     }
+    crate::logging::info(&format!("takeover {id}: owners {owners:?}"));
 
     // Stop EVERY recorded owner — a new open takes the session over, and
     // "hosted vs orphaned" is not a distinction worth adjudicating here: a
@@ -442,7 +443,12 @@ pub(crate) fn stop_stale_owner_with(
                 .map(|p| p.name.clone())
                 .unwrap_or_default();
             if session_process::kill_process(stop) {
-                report.killed.push((stop, name));
+                report.killed.push((stop, name.clone()));
+                crate::logging::info(&format!("takeover {id}: stopped {name} (pid {stop})"));
+            } else {
+                crate::logging::info(&format!(
+                    "takeover {id}: {name} (pid {stop}) survived the stop"
+                ));
             }
         }
     }

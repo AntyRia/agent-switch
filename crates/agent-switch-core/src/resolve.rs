@@ -68,8 +68,16 @@ pub fn resolve_binary(name: &str) -> Option<PathBuf> {
             }
         }
     }
-    let found = which::which(name)
+    let w = which::which(name);
+    if std::env::var_os("AGENT_SWITCH_RESOLVE_DEBUG").is_some() {
+        eprintln!(
+            "DEBUG resolve_binary({name}): which = {w:?}; PATHEXT = {:?}",
+            std::env::var("PATHEXT").ok()
+        );
+    }
+    let found = w
         .ok()
+        .or_else(|| windows_without_pathext(name))
         .or_else(|| known_location_for(name))
         .or_else(|| {
             login_shell_dirs().and_then(|dirs| dirs.iter().find_map(|d| find_in_dir(d, name)))
@@ -186,6 +194,31 @@ fn known_location_for(name: &str) -> Option<PathBuf> {
     candidate_dirs()
         .into_iter()
         .find_map(|dir| find_in_dir(&dir, name))
+}
+
+/// The `which` crate needs PATHEXT to match `.cmd`/`.bat` on Windows, and a
+/// service host or an msys shell may not set it (which then reports
+/// CannotFindBinaryPath even though the shim is right there). Scan the PATH
+/// entries manually in that case — `.cmd`/`.bat`/`.exe` first, then the
+/// bare name. A no-op when PATHEXT is present (the which crate covered it).
+#[cfg(windows)]
+fn windows_without_pathext(name: &str) -> Option<PathBuf> {
+    if std::env::var_os("PATHEXT").is_some() {
+        return None;
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|dir| {
+        ["cmd", "bat", "exe"]
+            .iter()
+            .map(|ext| dir.join(format!("{name}.{ext}")))
+            .chain(std::iter::once(dir.join(name)))
+            .find(|p| p.is_file())
+    })
+}
+
+#[cfg(not(windows))]
+fn windows_without_pathext(_name: &str) -> Option<PathBuf> {
+    None
 }
 
 /// The first usable `<dir>/<name>`: on Unix the bare file (executable bit

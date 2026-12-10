@@ -343,6 +343,7 @@ pub fn resume_arguments_with(
     engine: Engine,
 ) -> Result<(Vec<String>, Option<StoppedOwner>)> {
     let activity = session_activities(store).get(id);
+    crate::logging::info(&format!("resume {id}: activity {}", activity.label()));
     match activity {
         SessionActivity::Running | SessionActivity::Starting | SessionActivity::Unknown => {
             match stop_stale_owner(store, id) {
