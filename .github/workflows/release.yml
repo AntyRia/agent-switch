@@ -277,6 +277,11 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       RUST_TARGET: x86_64-unknown-linux-gnu
       RELEASE_TAG: ${{ github.ref_name }}
+      # #53 and #55 both lost the linux job mid "Test and build CLI" with
+      # "the operation was canceled" — the signature of the runner losing
+      # rustc under memory pressure. Two compile jobs halve the peak, the
+      # same cap the macOS job already carries.
+      CARGO_BUILD_JOBS: '2'
     steps:
       - uses: actions/checkout@v4
         with:
