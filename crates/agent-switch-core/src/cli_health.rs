@@ -87,12 +87,28 @@ pub fn version(engine: Engine, binary: &Path) -> Result<String> {
     Ok(line.to_string())
 }
 
+/// The version probe result per engine, cached for the process lifetime.
+/// `run` probes the CLI twice (once here, once inside the launcher) and a
+/// cold npm shim can take seconds each; the version cannot change mid-run,
+/// so the second `ensure_ready` is free. Failures are NOT cached — a
+/// repaired install re-probes.
+static READY: [std::sync::OnceLock<String>; 2] = [
+    const { std::sync::OnceLock::new() },
+    const { std::sync::OnceLock::new() },
+];
+
 pub fn ensure_ready(engine: Engine) -> Result<String> {
+    let slot = &READY[engine as usize];
+    if let Some(version) = slot.get() {
+        return Ok(version.clone());
+    }
     let binary = crate::launcher::find_engine_binary(engine)?;
-    version(engine, &binary).map_err(|error| Error::Other(format!(
+    let version = version(engine, &binary).map_err(|error| Error::Other(format!(
         "{} CLI at '{}' failed its startup check ({error}). Repair the CLI installation, check free disk space, then re-detect it. / CLI 安装损坏或无法启动，请检查磁盘空间、修复安装后重新检测。",
         engine.binary(), binary.display()
-    )))
+    )))?;
+    let _ = slot.set(version.clone());
+    Ok(version)
 }
 
 #[cfg(test)]

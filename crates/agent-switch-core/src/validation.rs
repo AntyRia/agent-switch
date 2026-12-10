@@ -20,12 +20,8 @@ pub fn validate_profile(p: &Profile) -> Vec<String> {
     if p.name.trim().is_empty() {
         errors.push("name must not be empty".to_string());
     }
-    if !p.provider.base_url.starts_with("http://")
-        && !p.provider.base_url.starts_with("https://")
-    {
-        errors.push(
-            "provider.base_url must start with http:// or https://".to_string(),
-        );
+    if !p.provider.base_url.starts_with("http://") && !p.provider.base_url.starts_with("https://") {
+        errors.push("provider.base_url must start with http:// or https://".to_string());
     }
     // cli: empty (legacy) or "codex"/"claude".
     let cli = p.cli.trim().to_ascii_lowercase();
@@ -43,7 +39,7 @@ pub fn validate_profile(p: &Profile) -> Vec<String> {
         "relay" | "vllm" | "openai-compatible" | "openai" | "official"
     ) {
         errors.push(
-            "provider.type must be \"relay\", \"openai-compatible\" or \"official\""
+            "provider.type must be \"relay\", \"vllm\"/\"openai-compatible\" or \"official\""
                 .to_string(),
         );
     }
@@ -53,9 +49,7 @@ pub fn validate_profile(p: &Profile) -> Vec<String> {
             && !mode.eq_ignore_ascii_case("auth_token")
             && !mode.eq_ignore_ascii_case("api_key")
         {
-            errors.push(
-                "provider.auth_mode must be \"auth_token\" or \"api_key\"".to_string(),
-            );
+            errors.push("provider.auth_mode must be \"auth_token\" or \"api_key\"".to_string());
         }
     }
     // Note: an API key is intentionally NOT required — local servers
@@ -110,9 +104,7 @@ mod tests {
     fn bad_id_charset_rejected() {
         let mut p = profile();
         p.id = "Bad ID!".into();
-        assert!(validate_profile(&p)
-            .iter()
-            .any(|e| e.contains("a-z, 0-9")));
+        assert!(validate_profile(&p).iter().any(|e| e.contains("a-z, 0-9")));
     }
 
     #[test]
@@ -134,9 +126,7 @@ mod tests {
     fn bad_url_rejected() {
         let mut p = profile();
         p.provider.base_url = "ftp://nope".into();
-        assert!(validate_profile(&p)
-            .iter()
-            .any(|e| e.contains("base_url")));
+        assert!(validate_profile(&p).iter().any(|e| e.contains("base_url")));
     }
 
     #[test]
@@ -170,7 +160,9 @@ mod tests {
         // credential), so a keyless official profile must validate clean.
         p.provider.api_key = None;
         assert!(
-            !validate_profile(&p).iter().any(|e| e.contains("provider.type")),
+            !validate_profile(&p)
+                .iter()
+                .any(|e| e.contains("provider.type")),
             "official should be accepted"
         );
         assert!(validate_profile(&p).is_empty());
@@ -182,13 +174,17 @@ mod tests {
             let mut p = profile();
             p.provider.provider_type = t.into();
             assert!(
-                !validate_profile(&p).iter().any(|e| e.contains("provider.type")),
+                !validate_profile(&p)
+                    .iter()
+                    .any(|e| e.contains("provider.type")),
                 "type {t} should be accepted"
             );
         }
         let mut p = profile();
         p.provider.provider_type = "azure".into();
-        assert!(validate_profile(&p).iter().any(|e| e.contains("provider.type")));
+        assert!(validate_profile(&p)
+            .iter()
+            .any(|e| e.contains("provider.type")));
     }
 
     #[test]

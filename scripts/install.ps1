@@ -58,6 +58,9 @@ $exe = Join-Path $installDir "agent-switch.exe"
 if (-not (Test-Path $exe)) {
     throw "agent-switch.exe not found after extraction. The release zip must contain the executable at its root."
 }
+# The short alias ships in the same package. A release older than the alias
+# carries no second binary — that is not an error.
+$alias = Join-Path $installDir "ags.exe"
 
 # Add to the user PATH if it is not there yet (persists for all future
 # terminals).
@@ -77,4 +80,7 @@ if ($procPath -notlike "*$installDir*") {
 # Prove it: call it the way the user will (unqualified).
 agent-switch --version
 Write-Host "agent-switch installed: $exe"
+if (Test-Path $alias) {
+    Write-Host "Tip: 'ags' is a short alias — 'ags add' works everywhere 'agent-switch add' does."
+}
 Write-Host "Ready — try: agent-switch add   (create your first profile)"

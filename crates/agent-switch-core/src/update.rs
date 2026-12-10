@@ -177,6 +177,14 @@ pub fn check(force: bool, timeout: Duration) -> CheckOutcome {
     }
 }
 
+/// The last known release from the local cache, if any — no network, no
+/// freshness gate. The new-version notice is served from this so a command
+/// never stalls on it; a stale notice self-corrects (`is_newer` compares
+/// against the CURRENT version, which changes on update).
+pub fn cached_release() -> Option<Release> {
+    load_cache_at(&cache_path()).release
+}
+
 /// The package asset for THIS machine, if the release ships one.
 pub fn asset_for(release: &Release, kind: PackageKind) -> Option<Asset> {
     let v = release.version();
@@ -198,11 +206,7 @@ pub fn asset_for(release: &Release, kind: PackageKind) -> Option<Asset> {
         // No packaged build for this combination (e.g. the GUI on Linux).
         _ => return None,
     };
-    release
-        .assets
-        .iter()
-        .find(|a| a.name == name)
-        .cloned()
+    release.assets.iter().find(|a| a.name == name).cloned()
 }
 
 /// Stream `url` to `dest`, calling `progress(done_bytes, total_bytes)`
@@ -267,9 +271,11 @@ fn download_error(e: &ureq::Error, url: &str) -> String {
     };
     msg.push_str(match &proxy {
         Some(_) => " Make sure that proxy can reach GitHub, or download the package manually from ",
-        None => " If your network needs a proxy to reach GitHub, set one in Settings (or \
+        None => {
+            " If your network needs a proxy to reach GitHub, set one in Settings (or \
                  HTTPS_PROXY, or your proxy tool's \"System Proxy\" on Windows) and retry; \
-                 otherwise download the package manually from ",
+                 otherwise download the package manually from "
+        }
     });
     msg.push_str(RELEASES_URL);
     msg
@@ -314,11 +320,7 @@ pub fn verify_against_sums(
     asset_name: &str,
     file: &Path,
 ) -> Result<Option<String>> {
-    let Some(sums_asset) = release
-        .assets
-        .iter()
-        .find(|a| a.name == "SHA256SUMS.txt")
-    else {
+    let Some(sums_asset) = release.assets.iter().find(|a| a.name == "SHA256SUMS.txt") else {
         return Ok(None);
     };
     let tmp = file.with_extension("sums.tmp");
@@ -345,11 +347,42 @@ pub fn verify_against_sums(
 /// Extract the CLI binary from a release ZIP to `dest` (the binary may sit
 /// at the zip root or in a top-level folder).
 pub fn extract_cli_binary(zip_path: &Path, dest: &Path) -> Result<()> {
+    let wanted = if cfg!(windows) {
+        "agent-switch.exe"
+    } else {
+        "agent-switch"
+    };
+    if extract_named(zip_path, wanted, dest)? {
+        Ok(())
+    } else {
+        Err(Error::Other(format!(
+            "binary '{wanted}' not found in {}",
+            zip_path.display()
+        )))
+    }
+}
+
+/// The short-alias CLI binary shipped next to the main one (`ags`).
+pub fn cli_alias_name() -> &'static str {
+    if cfg!(windows) {
+        "ags.exe"
+    } else {
+        "ags"
+    }
+}
+
+/// Like [`extract_cli_binary`] for the alias; `Ok(false)` when the zip
+/// ships none (a release older than the alias).
+pub fn extract_cli_alias(zip_path: &Path, dest: &Path) -> Result<bool> {
+    extract_named(zip_path, cli_alias_name(), dest)
+}
+
+/// Extract one named binary from a release ZIP (root or one folder deep);
+/// `Ok(false)` when the archive carries no such file.
+fn extract_named(zip_path: &Path, wanted: &str, dest: &Path) -> Result<bool> {
     let file = fs::File::open(zip_path)?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|e| Error::Other(format!("zip open failed: {e}")))?;
-    let wanted = if cfg!(windows) { "agent-switch.exe" } else { "agent-switch" };
-    let mut found = false;
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
@@ -359,17 +392,10 @@ pub fn extract_cli_binary(zip_path: &Path, dest: &Path) -> Result<()> {
         if entry.is_file() && stem == wanted {
             let mut out = fs::File::create(dest)?;
             std::io::copy(&mut entry, &mut out)?;
-            found = true;
-            break;
+            return Ok(true);
         }
     }
-    if !found {
-        return Err(Error::Other(format!(
-            "binary '{wanted}' not found in {}",
-            zip_path.display()
-        )));
-    }
-    Ok(())
+    Ok(false)
 }
 
 /// Atomically replace `current` (the running binary's path) with `new_bin`.
@@ -396,9 +422,14 @@ pub fn replace_binary(current: &Path, new_bin: &Path) -> Result<()> {
 }
 
 /// Remove a leftover "<binary>.old" from a previous Windows self-update.
-/// Best-effort: called at every CLI start.
+/// Best-effort: called at every CLI start. The alias binary updated
+/// alongside the main one leaves its own leftover — cleaned the same way.
 pub fn remove_stale_old(current: &Path) {
     let _ = fs::remove_file(with_suffix(current, "old"));
+    if let Some(dir) = current.parent() {
+        let alias = dir.join(cli_alias_name());
+        let _ = fs::remove_file(with_suffix(&alias, "old"));
+    }
 }
 
 /// The .app bundle for an executable path (None outside a packaged
@@ -408,8 +439,7 @@ fn macos_bundle_from(exe: &Path) -> Option<PathBuf> {
     // exe = <bundle>/Contents/MacOS/<binary> — three levels up reach the
     // .app; two only reach Contents.
     let bundle = exe.parent()?.parent()?.parent()?;
-    matches!(bundle.extension().and_then(|e| e.to_str()), Some("app"))
-        .then(|| bundle.to_path_buf())
+    matches!(bundle.extension().and_then(|e| e.to_str()), Some("app")).then(|| bundle.to_path_buf())
 }
 
 /// The .app bundle of the running GUI (None outside a packaged bundle,
@@ -429,10 +459,8 @@ pub fn macos_bundle() -> Option<PathBuf> {
 /// (rm + ditto), strips the quarantine xattr and relaunches the app.
 #[cfg(target_os = "macos")]
 pub fn spawn_macos_updater(app_pid: u32, bundle: &Path, dmg: &Path) -> Result<PathBuf> {
-    let script = std::env::temp_dir().join(format!(
-        "agent-switch-update-{}.sh",
-        uuid::Uuid::new_v4()
-    ));
+    let script =
+        std::env::temp_dir().join(format!("agent-switch-update-{}.sh", uuid::Uuid::new_v4()));
     let app_name = bundle
         .file_name()
         .and_then(|n| n.to_str())
@@ -501,9 +529,7 @@ pub fn spawn_windows_installer(exe: &Path) -> Result<()> {
     // made Windows try to launch a bare backslash on some temp paths.
     // %~dp0 already ends with a backslash, so the quoted path is well formed.
     let script = dir.join("agent-switch-update.cmd");
-    let text = format!(
-        "@echo off\r\nping -n 4 127.0.0.1 >nul\r\nstart \"\" \"%~dp0{name}\"\r\n"
-    );
+    let text = format!("@echo off\r\nping -n 4 127.0.0.1 >nul\r\nstart \"\" \"%~dp0{name}\"\r\n");
     fs::write(&script, text)?;
     let script_arg = script.to_string_lossy().into_owned();
     std::process::Command::new("cmd.exe")
@@ -616,13 +642,18 @@ mod tests {
             Some(Path::new("/Applications/Agent Switch.app"))
         );
         // Same layout from a mounted DMG volume.
-        let exe = Path::new("/Volumes/Agent Switch 0.2.3/Agent Switch.app/Contents/MacOS/agent_switch_desktop");
+        let exe = Path::new(
+            "/Volumes/Agent Switch 0.2.3/Agent Switch.app/Contents/MacOS/agent_switch_desktop",
+        );
         assert_eq!(
             macos_bundle_from(exe).as_deref(),
             Some(Path::new("/Volumes/Agent Switch 0.2.3/Agent Switch.app"))
         );
         // Not inside a .app (dev build / bare binary).
-        assert_eq!(macos_bundle_from(Path::new("/tmp/agent_switch_desktop")).as_deref(), None);
+        assert_eq!(
+            macos_bundle_from(Path::new("/tmp/agent_switch_desktop")).as_deref(),
+            None
+        );
         assert_eq!(
             macos_bundle_from(Path::new("/tmp/Contents/MacOS/agent_switch_desktop")).as_deref(),
             None
@@ -694,8 +725,7 @@ mod tests {
             let gui = asset_for(&w, PackageKind::Gui).expect("windows gui asset");
             assert!(gui.name.ends_with("_x64-setup.exe"));
             let cli = asset_for(&w, PackageKind::Cli).expect("windows cli asset");
-            assert!(name(&cli)
-                == "agent-switch-0.2.3-x86_64-pc-windows-msvc.zip");
+            assert!(name(&cli) == "agent-switch-0.2.3-x86_64-pc-windows-msvc.zip");
         }
         // A release without this platform's package yields None.
         assert!(asset_for(&w, PackageKind::Gui)
@@ -759,5 +789,4 @@ mod tests {
         assert!(load_cache_at(&path).release.is_none());
         let _ = fs::remove_dir_all(&dir);
     }
-
 }

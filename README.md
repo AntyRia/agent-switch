@@ -154,6 +154,11 @@ agent-switch sessions    # list / resume past conversations
 > Running `agent-switch` with no arguments prints this quick-start guide
 > plus a command reference. `agent-switch <command> --help` covers one
 > command in detail.
+>
+> **Short alias:** the CLI package also ships `ags` — the same binary under
+> a three-letter name. `ags add`, `ags run <id>`, `ags update` … everything
+> works identically, and help, version and every hint print the name you
+> actually typed.
 
 ## Installation
 
@@ -201,15 +206,16 @@ target names). Check the release's asset list before downloading.
 | macOS (Intel) / Linux | Build from source |
 
 Prefer to do it by hand? Download the matching zip, unzip it, and put
-`agent-switch(.exe)` anywhere on your `PATH`.
+`agent-switch(.exe)` (and the short alias `ags(.exe)`) anywhere on your
+`PATH`. The self-update replaces both.
 
 **Uninstall**:
 
 | How you installed | How to remove |
 | --- | --- |
 | One-line (Windows) | Delete `%LOCALAPPDATA%\agent-switch` and remove its `bin` from your user PATH |
-| One-line (macOS / Linux) | Delete `~/.local/bin/agent-switch` |
-| Manual / cargo | Delete the executable, or `cargo uninstall agent-switch` |
+| One-line (macOS / Linux) | Delete `~/.local/bin/agent-switch` and `~/.local/bin/ags` |
+| Manual / cargo | Delete the executables (`agent-switch`, `ags`), or `cargo uninstall agent-switch` |
 
 To also remove profiles and session history, delete the config root.
 
@@ -279,10 +285,13 @@ npm run tauri build            # installers → src-tauri/target/release/bundle/
   non-blocking) and offers a dialog to update in place — download with a
   progress bar, SHA-256 verification, replacement of the old version and
   relaunch. The About page has a manual check button.
-- **CLI**: `agent-switch update` downloads and installs the latest release
-  in place (checksum-verified). A one-line notice is printed on every
-  launch when a newer version exists; set `AGENT_SWITCH_NO_UPDATE_CHECK=1`
-  to silence it.
+- **CLI**: `agent-switch update` (or `ags update`) downloads and installs the
+  latest release in place (checksum-verified) and updates the short alias
+  alongside it. A one-line notice is printed on every launch when a newer
+  version exists — it names the command to run (`ags update` when you are
+  using the alias) and never stalls the command (the notice is served from
+  the local check cache, refreshed in the background). Set
+  `AGENT_SWITCH_NO_UPDATE_CHECK=1` to silence it.
 
 ## Usage
 
@@ -308,6 +317,9 @@ npm run tauri build            # installers → src-tauri/target/release/bundle/
 | `agent-switch settings [--edit]` | Show or edit the global launch settings (dangerous mode, proxy, terminal). |
 | `agent-switch update [--check]` | Download the latest release, verify its SHA-256 and replace the running binary in place. `--check` only reports the latest version. |
 
+Every command above also runs under the short alias `ags` (`ags update`,
+`ags sessions`, …) — see [Quick start](#quick-start).
+
 ### Examples
 
 ```bash
@@ -329,8 +341,11 @@ agent-switch cleanup
 agent-switch logs 80
 ```
 
-If a session's terminal is still open, resuming reports `session already
-open` — close that terminal first, then resume.
+Resuming a session whose window died unexpectedly (the terminal was killed,
+VS Code closed mid-session) **takes it over**: the stale CLI process is
+stopped and the conversation reopens — the resume never dead-locks on
+`session already open`. That message now only appears when the session is
+genuinely open in a terminal you can still see.
 
 ### After launch (inside the TUI)
 
@@ -609,7 +624,9 @@ codex / claude) live in [`examples/`](examples/).
   install -g …` command, then retry (the GUI: press *Re-check* on the About
   page or in the launch dialog).
 - **`session already open`** — the session's terminal is still running.
-  Close that terminal window, then resume.
+  Close that terminal window, then resume. (A session whose window *died*
+  does not produce this message: resuming takes the stale process over and
+  reopens the conversation directly.)
 - **Connection test fails** — check `provider.base_url` (codex usually ends
   in `/v1`, claude usually does not), the API key, and whether the model id
   exists on that server (`agent-switch models <id>`).

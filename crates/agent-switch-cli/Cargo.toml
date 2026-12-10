@@ -1,11 +1,14 @@
 [package]
 name = "agent-switch-cli"
-version = "0.4.20"
+version = "0.4.21"
 edition = "2021"
 repository = "https://github.com/AntyRia/agent-switch"
 
 # Spec uses `agent-switch` as the command name; keep the package name for
 # path dependencies, rename the built binary via an explicit bin target.
+# The short alias `ags` (src/bin/ags.rs) is auto-discovered; both bins are
+# thin shims over the shared lib, and the runtime argv[0] decides what
+# help, version and every embedded hint report ("ags" vs "agent-switch").
 [[bin]]
 name = "agent-switch"
 path = "src/main.rs"

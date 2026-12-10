@@ -43,6 +43,7 @@ class InstallTests(unittest.TestCase):
         (self.root / "v0.2.1.json").write_text(self.metadata.read_text())
         with zipfile.ZipFile(self.root / "asset.zip", "w") as archive:
             archive.writestr("agent-switch", '#!/bin/sh\nprintf "agent-switch 0.2.1\\n"\n')
+            archive.writestr("ags", '#!/bin/sh\nprintf "ags 0.2.1\\n"\n')
         self.tool("uname", 'case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac\n')
         self.tool("curl", '''
 fixture_dir=$(dirname "$0")/..
@@ -86,6 +87,11 @@ fi
         version = subprocess.check_output([str(installed), "--version"], text=True)
         self.assertEqual(version.strip(), "agent-switch 0.2.1")
         self.assertIn(ASSET, result.stdout)
+        # The short alias ships in the same package and reports its own name.
+        alias = self.destination / "ags"
+        self.assertTrue(alias.exists() and os.access(alias, os.X_OK))
+        alias_version = subprocess.check_output([str(alias), "--version"], text=True)
+        self.assertEqual(alias_version.strip(), "ags 0.2.1")
 
     def test_missing_platform_has_actionable_error(self):
         self.metadata.write_text(json.dumps({"tag_name": "v0.2.1", "assets": []}, indent=2))

@@ -81,6 +81,11 @@ echo "Downloading ${ASSET} ..."
 curl -fsSL -o "${TMP}/as.zip" "$URL"
 unzip -oq "${TMP}/as.zip" -d "$TMP"
 install -m 0755 "${TMP}/agent-switch" "${BIN_DIR}/agent-switch"
+# The short alias ships in the same package. A release older than the alias
+# carries no second binary — that is not an error.
+if [ -f "${TMP}/ags" ]; then
+  install -m 0755 "${TMP}/ags" "${BIN_DIR}/ags"
+fi
 
 case ":${PATH}:" in
   *":${BIN_DIR}:"*) ;;
@@ -106,4 +111,7 @@ esac
 
 "${BIN_DIR}/agent-switch" --version
 echo "agent-switch installed: ${BIN_DIR}/agent-switch"
+if [ -x "${BIN_DIR}/ags" ]; then
+  echo "Tip: 'ags' is a short alias — 'ags add' works everywhere 'agent-switch add' does."
+fi
 echo "Next: agent-switch add   (create your first profile)"

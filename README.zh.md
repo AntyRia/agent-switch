@@ -139,6 +139,10 @@ agent-switch sessions    # 查看 / 恢复历史会话
 
 > 不带参数运行 `agent-switch` 会打印这份快速上手指南和命令一览；
 > `agent-switch <命令> --help` 查看单个命令的详细说明。
+>
+> **短别名**：CLI 安装包同时附带 `ags`——同一个二进制的三字母名字。
+> `ags add`、`ags run <id>`、`ags update`……用法完全一致；帮助、版本号
+> 与所有命令提示都会显示你实际输入的名字。
 
 ## 安装
 
@@ -183,16 +187,16 @@ curl -fsSL https://raw.githubusercontent.com/AntyRia/agent-switch/main/scripts/i
 | macOS（Apple 芯片） | `agent-switch-0.2.6-aarch64-apple-darwin.zip` |
 | macOS（Intel）/ Linux | 从源码构建 |
 
-习惯手动操作？下载对应 zip 解压后，把 `agent-switch(.exe)` 放到任意
-`PATH` 目录即可。
+习惯手动操作？下载对应 zip 解压后，把 `agent-switch(.exe)`（以及短别名
+`ags(.exe)`）放到任意 `PATH` 目录即可。自动更新会同时替换两者。
 
 **卸载**：
 
 | 安装方式 | 卸载方法 |
 | --- | --- |
 | 一行命令（Windows） | 删除 `%LOCALAPPDATA%\agent-switch`，并从用户 PATH 中移除其 `bin` |
-| 一行命令（macOS / Linux） | 删除 `~/.local/bin/agent-switch` |
-| 手动 / cargo | 删除可执行文件，或 `cargo uninstall agent-switch` |
+| 一行命令（macOS / Linux） | 删除 `~/.local/bin/agent-switch` 与 `~/.local/bin/ags` |
+| 手动 / cargo | 删除可执行文件（`agent-switch`、`ags`），或 `cargo uninstall agent-switch` |
 
 如需同时清除 profile 与会话历史，再删除配置根目录。
 
@@ -254,7 +258,7 @@ npm run tauri build            # 安装包 → src-tauri/target/release/bundle/
 ### 更新
 
 - **GUI**：应用启动时会检查官方发布（有缓存、不阻塞界面），发现新版本时弹出确认框；确认后显示下载进度条，校验 SHA-256，替换旧版本并自动重启。关于页也有手动检查按钮。
-- **CLI**：`agent-switch update` 下载并就地安装最新正式版（带校验）；每次启动发现新版本时都会打印一行提示，设置 `AGENT_SWITCH_NO_UPDATE_CHECK=1` 可关闭。
+- **CLI**：`agent-switch update`（或 `ags update`）下载并就地安装最新正式版（带校验），短别名一并更新；每次启动发现新版本时都会打印一行提示——提示里会给出你该运行的命令（用别名时即为 `ags update`），且提示取自本地检查缓存、后台刷新，绝不阻塞命令；设置 `AGENT_SWITCH_NO_UPDATE_CHECK=1` 可关闭。
 
 ## 使用
 
@@ -280,6 +284,9 @@ npm run tauri build            # 安装包 → src-tauri/target/release/bundle/
 | `agent-switch settings [--edit]` | 查看或编辑全局启动设置（危险模式、代理、终端）。 |
 | `agent-switch update [--check]` | 下载最新正式版、校验 SHA-256 后就地替换当前二进制；`--check` 仅报告最新版本。 |
 
+上表所有命令同样可以用短别名 `ags` 运行（`ags update`、`ags sessions`……），
+见[快速上手](#快速上手)。
+
 ### 示例
 
 ```bash
@@ -301,8 +308,10 @@ agent-switch cleanup
 agent-switch logs 80
 ```
 
-如果某个会话的终端仍然打开着，恢复会提示 `session already open`——
-先关闭那个终端窗口，再恢复即可。
+会话的窗口意外关闭（终端被杀、VS Code 会话中途退出）时，恢复会**接管**：
+停掉残留的 CLI 进程、清掉过期的打开锁，会话直接重开——不会再陷入
+`session already open` 的死循环。这条提示现在只会出现在会话确实还开在
+某个看得见的终端里时。
 
 ### 启动之后（TUI 内）
 
@@ -552,7 +561,8 @@ claude 的官方配置：`type = "official"`、
   对应的底层 CLI 未安装。按提示执行打印出的 `npm install -g …` 命令
   后重试（GUI：在「关于」页或启动弹窗中点击 *重新检测*）。
 - **`session already open`** —— 该会话的终端仍开着。关闭那个终端窗口
-  后再恢复。
+  后再恢复。（窗口*意外死掉*的会话不会触发这条提示：恢复时会自动接管
+  残留进程并直接重开会话。）
 - **连通性测试失败** —— 检查 `provider.base_url`（codex 通常以 `/v1`
   结尾，claude 通常不带）、API Key，以及该模型 id 是否在服务端存在
   （`agent-switch models <id>`）。

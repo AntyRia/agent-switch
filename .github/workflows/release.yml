@@ -81,10 +81,12 @@ jobs:
             'Windows: run the NSIS installer (or the MSI). '
             'CLI: `irm .../install.ps1 | iex` (Windows) or `curl .../install.sh | sh` (macOS/Linux), '
             'or extract the CLI ZIP and put agent-switch on PATH. '
+            'The CLI package also carries `ags`, a short alias — both names work everywhere. '
             'Codex CLI / Claude Code must be installed separately.\n\n'
             'macOS: 打开 DMG，将 Agent Switch 拖入"应用程序"。Windows: 运行 NSIS 安装程序（或 MSI）。'
             'CLI: Windows 用 `irm .../install.ps1 | iex`，macOS/Linux 用 `curl .../install.sh | sh`，'
-            '或解压 CLI ZIP 并将 agent-switch 放入 PATH。Codex CLI / Claude Code 需单独安装。\n\n'
+            '或解压 CLI ZIP 并将 agent-switch 放入 PATH。CLI 包同时附带短别名 `ags`，两种写法通用。'
+            'Codex CLI / Claude Code 需单独安装。\n\n'
             'The macOS app is ad-hoc signed and not notarized by Apple; the Windows installer is '
             'not code-signed. Verify against SHA256SUMS.txt before opening. If macOS blocks an app '
             'you trust, use System Settings > Privacy & Security > Open Anyway.\n\n'
@@ -155,7 +157,9 @@ jobs:
           # read as the (undefined) variable "Version_x64" and expand to empty.
           Copy-Item (Join-Path $Build "bundle\nsis\Agent Switch_${Version}_x64-setup.exe") (Join-Path $Out "Agent.Switch_${Version}_x64-setup.exe")
           Copy-Item (Join-Path $Build "bundle\msi\Agent Switch_${Version}_x64_en-US.msi") (Join-Path $Out "Agent.Switch.Setup.${Version}.x64.msi")
-          Compress-Archive -Path (Join-Path $Build 'agent-switch.exe') -DestinationPath (Join-Path $Out "agent-switch-${Version}-x86_64-pc-windows-msvc.zip") -Force
+          # The CLI ZIP carries the short alias (ags.exe) next to the main
+          # binary — the updater replaces both on `ags update`.
+          Compress-Archive -Path (Join-Path $Build 'agent-switch.exe'),(Join-Path $Build 'ags.exe') -DestinationPath (Join-Path $Out "agent-switch-${Version}-x86_64-pc-windows-msvc.zip") -Force
           Get-ChildItem $Out | Format-Table Name, Length
       - name: Upload
         shell: pwsh
@@ -228,6 +232,7 @@ jobs:
           BUILD="$CARGO_TARGET_DIR/$RUST_TARGET/release"
           mkdir -p "$OUT"
           verify cp "$BUILD/bundle/dmg/Agent Switch_${VERSION}_aarch64.dmg" "$OUT/Agent.Switch_${VERSION}_aarch64.dmg"
+          verify test "$("$BUILD/ags" --version)" = "ags ${VERSION}"
           verify hdiutil verify "$OUT/Agent.Switch_${VERSION}_aarch64.dmg"
           MOUNT="$RUNNER_TEMP/dmg-check"
           mkdir -p "$MOUNT"
@@ -241,7 +246,7 @@ jobs:
             echo "::error::Expected an arm64 CLI, found $ARCH"
             exit 1
           fi
-          zip -j "$OUT/agent-switch-${VERSION}-aarch64-apple-darwin.zip" "$BUILD/agent-switch"
+          zip -j "$OUT/agent-switch-${VERSION}-aarch64-apple-darwin.zip" "$BUILD/agent-switch" "$BUILD/ags"
       - name: Upload
         shell: bash
         env:
@@ -289,7 +294,8 @@ jobs:
           BUILD="$CARGO_TARGET_DIR/$RUST_TARGET/release"
           mkdir -p "$OUT"
           test "$("$BUILD/agent-switch" --version)" = "agent-switch ${VERSION}"
-          zip -j "$OUT/agent-switch-${VERSION}-x86_64-unknown-linux-gnu.zip" "$BUILD/agent-switch"
+          test "$("$BUILD/ags" --version)" = "ags ${VERSION}"
+          zip -j "$OUT/agent-switch-${VERSION}-x86_64-unknown-linux-gnu.zip" "$BUILD/agent-switch" "$BUILD/ags"
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
