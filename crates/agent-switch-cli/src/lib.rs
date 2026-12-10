@@ -1426,21 +1426,20 @@ pub(crate) fn cmd_update(check_only: bool) -> Result<()> {
                 std::env::current_exe().context("cannot determine the current binary path")?;
             update::replace_binary(&current, &new_bin).context("replacing the binary failed")?;
 
-            // The short-alias binary installed next to this one gets the
-            // same update; a release without the alias leaves it untouched.
+            // The short-alias binary ships in the same package: install or
+            // refresh it next to this one, so an old single-binary install
+            // grows the alias on its next update. A release older than the
+            // alias carries no such file — whatever is there stays.
             let alias_current = current.with_file_name(update::cli_alias_name());
-            let alias_updated = if alias_current.exists() {
-                let alias_new = dir.join(update::cli_alias_name());
-                match update::extract_cli_alias(&zip_path, &alias_new)? {
-                    true => {
-                        update::replace_binary(&alias_current, &alias_new)
-                            .context("replacing the alias binary failed")?;
-                        true
-                    }
-                    false => false,
+            let alias_existed = alias_current.exists();
+            let alias_new = dir.join(update::cli_alias_name());
+            let alias_updated = match update::extract_cli_alias(&zip_path, &alias_new)? {
+                true => {
+                    update::replace_binary(&alias_current, &alias_new)
+                        .context("replacing the alias binary failed")?;
+                    true
                 }
-            } else {
-                false
+                false => false,
             };
             let _ = std::fs::remove_dir_all(&dir);
 
@@ -1451,7 +1450,15 @@ pub(crate) fn cmd_update(check_only: bool) -> Result<()> {
                 release.version()
             );
             if alias_updated {
-                println!("Alias updated: {}", alias_current.display());
+                println!(
+                    "{} {}",
+                    if alias_existed {
+                        lang::t("别名已更新", "Alias updated")
+                    } else {
+                        lang::t("别名已安装", "Alias installed")
+                    },
+                    alias_current.display()
+                );
             }
             #[cfg(windows)]
             println!("(the previous binary is cleaned up on the next start)");
