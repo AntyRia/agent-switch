@@ -14,7 +14,7 @@ use agent_switch_core::{profile::Profile, profile_store::ProfileStore, sessions}
 
 use crate::{
     cmd_add, cmd_edit, cmd_list, cmd_remove, cmd_sessions, cmd_show, cmd_test, cmd_update,
-    invoked_name, print_guide, profile_label, relative_age, run_session, truncate_chars,
+    invoked_name, print_guide, profile_label, relative_age, run_login, run_session, truncate_chars,
 };
 
 /// How many sessions the resume picker lists (most recent first).
@@ -149,6 +149,8 @@ fn parse_menu_input(line: &str, profiles: &[Profile]) -> MenuInput {
 /// TUI, a saved edit or a test all return HERE, never to the process exit.
 /// `remove` ends it: the profile is gone, so the profile menu re-lists.
 fn action_menu(store: &ProfileStore, profile: &Profile) -> Result<()> {
+    // The login action only makes sense for official profiles.
+    let login = profile.is_official();
     loop {
         println!();
         println!("  {} — what next?", profile_label(profile));
@@ -158,8 +160,11 @@ fn action_menu(store: &ProfileStore, profile: &Profile) -> Result<()> {
         println!("   4  Edit the profile");
         println!("   5  Show the profile");
         println!("   6  Remove the profile");
+        if login {
+            println!("   7  Log in (official account)");
+        }
         println!("   0  Back");
-        let Some(choice) = read_action(6)? else {
+        let Some(choice) = read_action(if login { 7 } else { 6 })? else {
             return Ok(());
         };
         match choice {
@@ -171,9 +176,13 @@ fn action_menu(store: &ProfileStore, profile: &Profile) -> Result<()> {
             3 => cmd_test(store, &profile.id)?,
             4 => cmd_edit(store, &profile.id)?,
             5 => cmd_show(store, &profile.id)?,
-            _ => {
+            6 => {
                 cmd_remove(store, &profile.id, false)?;
                 return Ok(());
+            }
+            _ => {
+                let code = run_login(store, &profile.id, None)?;
+                report_exit(code)?;
             }
         }
     }
@@ -300,7 +309,8 @@ fn print_help() {
     println!("  type a number to pick a profile, a profile NAME to open it directly,");
     println!("  n to add a profile, q to quit.");
     println!(
-        "  inside a profile: 1 run · 2 resume · 3 test · 4 edit · 5 show · 6 remove · 0 back."
+        "  inside a profile: 1 run · 2 resume · 3 test · 4 edit · 5 show · 6 remove · \
+         7 login (official) · 0 back."
     );
     println!("  also: list · sessions · update.");
     println!("  every command also works standalone: {name} <command> --help");

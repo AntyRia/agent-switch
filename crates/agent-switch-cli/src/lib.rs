@@ -970,13 +970,20 @@ pub(crate) fn run_session(
 /// (`codex login` / the claude login screen). No provider vars and no key:
 /// the subscription credential lands in the isolated home only.
 fn cmd_login(store: &ProfileStore, id: &str, workspace: Option<PathBuf>) -> Result<()> {
+    let code = run_login(store, id, workspace)?;
+    std::process::exit(code);
+}
+
+/// The `login` body WITHOUT the process exit — the interactive menu loops
+/// back into it (see [`run_session`]); `cmd_login` exits with the code.
+pub(crate) fn run_login(store: &ProfileStore, id: &str, workspace: Option<PathBuf>) -> Result<i32> {
     let profile = get_profile(store, id)?;
     let errors = validation::validate_profile(&profile);
     if !errors.is_empty() {
         for e in &errors {
             eprintln!("error: {e}");
         }
-        std::process::exit(1);
+        return Ok(1);
     }
     if !profile.is_official() {
         bail!(
@@ -990,7 +997,7 @@ fn cmd_login(store: &ProfileStore, id: &str, workspace: Option<PathBuf>) -> Resu
     let engine = profile.engine();
     if launcher::find_engine_binary(engine).is_err() {
         print_cli_missing(engine);
-        std::process::exit(1);
+        return Ok(1);
     }
 
     let workspace = match workspace {
@@ -1019,7 +1026,7 @@ fn cmd_login(store: &ProfileStore, id: &str, workspace: Option<PathBuf>) -> Resu
         println!("Login complete — this profile now uses the official account (no key needed).");
     }
     let _ = runtime::cleanup(store);
-    std::process::exit(code);
+    Ok(code)
 }
 
 /// `doctor` — check codex + config directories.
