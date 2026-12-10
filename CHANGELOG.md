@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **An interactive picker: `ags` with no arguments.** In a terminal with at
+  least one profile, the no-subcommand run opens a numbered menu instead of
+  the guide — pick a profile by number or by NAME (the auto-generated UUID
+  ids never have to be typed), then run a new session, resume one, test,
+  edit, show or remove it. The resume picker lists the profile's sessions
+  (state, age, preview) and a session whose window died is taken over on
+  the spot (0.4.21's takeover, from the menu). Internal commands work at
+  the prompt: `list`, `sessions`, `update`, `help`, `n` (new profile),
+  `q` (quit). Pipes, scripts and the first run keep the quick-start guide;
+  every subcommand stays available unchanged.
 - **`ags` — a short alias for the CLI.** Every `agent-switch` command can
   now be typed `ags`: the CLI package ships a second binary built from the
   same source, and help / `--version` / the quick-start guide / every hint

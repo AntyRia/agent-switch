@@ -159,6 +159,12 @@ agent-switch sessions    # list / resume past conversations
 > a three-letter name. `ags add`, `ags run <id>`, `ags update` … everything
 > works identically, and help, version and every hint print the name you
 > actually typed.
+>
+> **Interactive:** in a terminal, `ags` with no arguments opens a numbered
+> picker — choose a profile by number or name, then run, resume, test,
+> edit, show or remove it (the resume picker lists your sessions, and a
+> session whose window died is reopened on the spot). The guide above still
+> prints when piped or before the first profile exists.
 
 ## Installation
 

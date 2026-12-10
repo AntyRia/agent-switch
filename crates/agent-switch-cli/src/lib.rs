@@ -29,7 +29,7 @@ use agent_switch_core::{
 /// "agent-switch" otherwise (argv[0]'s file stem). Both bin targets share
 /// this code; the runtime name decides what help, version and every
 /// embedded hint report, so an `ags` user is told to run `ags update`.
-fn invoked_name() -> &'static str {
+pub(crate) fn invoked_name() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
     NAME.get_or_init(|| {
         std::env::args_os()
@@ -174,10 +174,18 @@ pub fn run() {
     }
 }
 
+mod interactive;
+
 fn dispatch(cli: Cli, store: &ProfileStore) -> Result<()> {
-    // No subcommand: a short, friendly quick-start instead of an error.
+    // No subcommand: the interactive picker in a terminal (once profiles
+    // exist), the quick-start guide otherwise — pipes, scripts and the
+    // first run keep the guide.
     let Some(command) = cli.command else {
-        print_guide();
+        if io::stdin().is_terminal() {
+            interactive::run(store)?;
+        } else {
+            print_guide();
+        }
         return Ok(());
     };
     match command {
@@ -205,7 +213,7 @@ fn dispatch(cli: Cli, store: &ProfileStore) -> Result<()> {
 }
 
 /// Quick-start guide printed when the binary runs without a subcommand.
-fn print_guide() {
+pub(crate) fn print_guide() {
     let name = invoked_name();
     println!("{name} — profile-driven Codex / Claude multi-provider launcher");
     println!();
@@ -245,7 +253,7 @@ fn get_profile(store: &ProfileStore, id: &str) -> Result<Profile> {
 
 /// A profile as the user knows it: its name plus a short id prefix, so a
 /// confirmation prompt never speaks in bare UUIDs.
-fn profile_label(p: &Profile) -> String {
+pub(crate) fn profile_label(p: &Profile) -> String {
     if p.name.trim().is_empty() || p.name == p.id {
         return p.id.clone();
     }
@@ -257,7 +265,7 @@ fn profile_label(p: &Profile) -> String {
 
 /// Truncate a string (char-safe, like the sessions preview) with an ellipsis
 /// when it exceeds `cap` characters.
-fn truncate_chars(text: &str, cap: usize) -> String {
+pub(crate) fn truncate_chars(text: &str, cap: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= cap {
         text.to_string()
@@ -292,7 +300,7 @@ fn cmd_init(store: &ProfileStore) -> Result<()> {
 }
 
 /// `list` — ID / NAME / CLI / MODEL table with a dash underline.
-fn cmd_list(store: &ProfileStore) -> Result<()> {
+pub(crate) fn cmd_list(store: &ProfileStore) -> Result<()> {
     let profiles = store.list()?;
     if profiles.is_empty() {
         println!("no profiles yet — run: agent-switch add");
@@ -337,7 +345,7 @@ fn cmd_list(store: &ProfileStore) -> Result<()> {
 }
 
 /// `show` — full profile; the API key is masked, never printed in full.
-fn cmd_show(store: &ProfileStore, id: &str) -> Result<()> {
+pub(crate) fn cmd_show(store: &ProfileStore, id: &str) -> Result<()> {
     let p = get_profile(store, id)?;
     println!("id: {}", p.id);
     println!("name: {}", p.name);
@@ -398,7 +406,7 @@ fn mask_key(key: &str) -> String {
 /// An invalid answer set re-asks instead of discarding the whole run: the
 /// prompts loop until the profile validates, or piped input runs out
 /// (EOF), which exits with the errors printed.
-fn cmd_add(store: &ProfileStore) -> Result<()> {
+pub(crate) fn cmd_add(store: &ProfileStore) -> Result<()> {
     println!("Creating a new profile — press Enter to accept the [default].");
     let stdin = io::stdin();
     let mut lines = stdin.lock().lines();
@@ -601,7 +609,7 @@ fn current_editor() -> String {
 }
 
 /// `edit` — open the profile TOML in the user's editor, wait, re-validate.
-fn cmd_edit(store: &ProfileStore, id: &str) -> Result<()> {
+pub(crate) fn cmd_edit(store: &ProfileStore, id: &str) -> Result<()> {
     // Fail early with a clear error if the profile does not exist.
     get_profile(store, id)?;
     let path = store.path_for(id);
@@ -640,7 +648,7 @@ fn cmd_edit(store: &ProfileStore, id: &str) -> Result<()> {
 /// `remove` — confirm with y/yes (case-insensitive), otherwise "aborted".
 /// `--yes` skips the prompt for scripts. The prompt names the profile the
 /// way the user knows it (name + short id), never a bare UUID.
-fn cmd_remove(store: &ProfileStore, id: &str, yes: bool) -> Result<()> {
+pub(crate) fn cmd_remove(store: &ProfileStore, id: &str, yes: bool) -> Result<()> {
     let profile = get_profile(store, id)?;
     let label = profile_label(&profile);
     if !yes {
@@ -668,7 +676,7 @@ fn cmd_remove(store: &ProfileStore, id: &str, yes: bool) -> Result<()> {
 /// `test` — health-check the profile's endpoint with the resolved API key.
 /// The engine picks the wire protocol (codex → GET /models, claude → POST
 /// /v1/messages with a 1-token request).
-fn cmd_test(store: &ProfileStore, id: &str) -> Result<()> {
+pub(crate) fn cmd_test(store: &ProfileStore, id: &str) -> Result<()> {
     let p = get_profile(store, id)?;
     let key = launcher::resolve_api_key(&p)?;
     let result = health::test_engine(
@@ -733,7 +741,7 @@ fn cmd_models(store: &ProfileStore, id: &str) -> Result<()> {
 }
 
 /// `sessions` — the conversation pool across all per-profile runtimes.
-fn cmd_sessions(store: &ProfileStore) -> Result<()> {
+pub(crate) fn cmd_sessions(store: &ProfileStore) -> Result<()> {
     let pool = sessions::list_sessions(store)?;
     let activity = sessions::session_activities(store);
     if pool.is_empty() {
@@ -795,7 +803,7 @@ fn cmd_sessions(store: &ProfileStore) -> Result<()> {
 
 /// "just now" / "N m ago" / "N h ago" / "N d ago" / a date past ~60 days —
 /// a bare day count that far stops being useful.
-fn relative_age(modified: SystemTime) -> String {
+pub(crate) fn relative_age(modified: SystemTime) -> String {
     let secs = SystemTime::now()
         .duration_since(modified)
         .map(|d| d.as_secs())
@@ -839,6 +847,19 @@ fn cmd_run(
     workspace: Option<PathBuf>,
     extra_args: &[String],
 ) -> Result<()> {
+    let code = run_session(store, id, workspace, extra_args)?;
+    std::process::exit(code);
+}
+
+/// The `run` body WITHOUT the process exit: returns the child's exit code.
+/// The interactive menu loops back into it (a finished TUI returns to the
+/// picker instead of ending the process); `cmd_run` exits with the code.
+pub(crate) fn run_session(
+    store: &ProfileStore,
+    id: &str,
+    workspace: Option<PathBuf>,
+    extra_args: &[String],
+) -> Result<i32> {
     // 1. Find and validate the profile.
     let profile = get_profile(store, id)?;
     let errors = validation::validate_profile(&profile);
@@ -846,15 +867,15 @@ fn cmd_run(
         for e in &errors {
             eprintln!("error: {e}");
         }
-        std::process::exit(1);
+        return Ok(1);
     }
 
-    // CLI availability for the profile's engine (exit 1, engine-specific
-    // wording + the npm install command).
+    // CLI availability for the profile's engine (engine-specific wording +
+    // the npm install command).
     let engine = profile.engine();
     if launcher::find_engine_binary(engine).is_err() {
         print_cli_missing(engine);
-        std::process::exit(1);
+        return Ok(1);
     }
 
     let workspace = match workspace {
@@ -929,7 +950,7 @@ fn cmd_run(
         println!("Proxy:     {proxy}");
     }
 
-    // 3. Spawn the CLI (stdio inherited), wait, exit with its exit code.
+    // 3. Spawn the CLI (stdio inherited), wait, report its exit code.
     let code = launcher::launch_in_runtime(
         &runtime,
         &profile,
@@ -942,7 +963,7 @@ fn cmd_run(
     // 4. Opportunistic cleanup, quietly.
     let _ = runtime::cleanup(store);
     drop(resume_guard);
-    std::process::exit(code);
+    Ok(code)
 }
 
 /// `login` — official-account login in the profile's isolated home
@@ -1175,7 +1196,7 @@ fn manual_install_command() -> &'static str {
 
 /// `update` — check the official releases and self-update the CLI binary
 /// in place. `--check` only reports.
-fn cmd_update(check_only: bool) -> Result<()> {
+pub(crate) fn cmd_update(check_only: bool) -> Result<()> {
     println!("Current version: {}", update::current_version());
     // A forced check bypasses the cache: on a slow GitHub it can take a
     // few seconds — say so instead of leaving dead air (terminal only).
