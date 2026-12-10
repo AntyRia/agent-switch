@@ -4,25 +4,29 @@
 //! whose window died is taken over on resume (see
 //! `sessions::resume_arguments`). Pipes, scripts and the first run keep the
 //! quick-start guide; every subcommand stays available unchanged.
+//!
+//! Labels are bilingual through [`lang::t`]: the menu speaks the machine's
+//! language (Chinese on a zh locale), and `AGENT_SWITCH_LANG` overrides.
+//! Every screen but the top one carries an explicit back option (0 / b).
 
 use std::io::{self, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use agent_switch_core::{profile::Profile, profile_store::ProfileStore, sessions};
+use agent_switch_core::{lang, profile::Profile, profile_store::ProfileStore, sessions};
 
 use crate::{
     cmd_add, cmd_edit, cmd_list, cmd_remove, cmd_sessions, cmd_show, cmd_test, cmd_update,
-    invoked_name, print_guide, profile_label, relative_age, run_login, run_session, truncate_chars,
+    invoked_name, print_guide, profile_label, relative_age, run_login, run_session, style,
 };
 
 /// How many sessions the resume picker lists (most recent first).
 const SESSIONS_SHOWN: usize = 20;
 
 /// The interactive launcher: profile menu → action menu → (TUI / session
-/// picker / test / edit / show / remove) → back. Every screen reads one
-/// line of stdin; EOF quits rather than spinning.
+/// picker / test / edit / show / remove / login) → back. Every screen reads
+/// one line of stdin; EOF quits rather than spinning.
 pub fn run(store: &ProfileStore) -> Result<()> {
     loop {
         let profiles = store.list()?;
@@ -31,8 +35,17 @@ pub fn run(store: &ProfileStore) -> Result<()> {
             print_guide();
             println!();
             println!(
-                "First step: {} add   (create your first profile)",
-                invoked_name()
+                "{}",
+                style::yellow(lang::t(
+                    &format!(
+                        "第一步：{} add   （创建你的第一个 profile）",
+                        invoked_name()
+                    ),
+                    &format!(
+                        "First step: {} add   (create your first profile)",
+                        invoked_name()
+                    ),
+                ))
             );
             return Ok(());
         }
@@ -78,7 +91,13 @@ enum MenuCommand {
 fn profile_menu(profiles: &[Profile]) -> Result<MenuInput> {
     let name = invoked_name();
     println!();
-    println!("  {name} — profiles");
+    println!(
+        "  {}",
+        style::bold(lang::t(
+            &format!("{name} — 选择 profile"),
+            &format!("{name} — profiles")
+        ))
+    );
     println!();
     for (i, p) in profiles.iter().enumerate() {
         let pname = if p.name.trim().is_empty() {
@@ -86,26 +105,51 @@ fn profile_menu(profiles: &[Profile]) -> Result<MenuInput> {
         } else {
             p.name.as_str()
         };
+        // The name is the target — plain; the numbers and the metadata
+        // around it recede (dim). Columns pad on DISPLAY width.
         println!(
-            "  {:>2}  {:<24}  {:<6}  {:<17}  {}",
-            i + 1,
-            truncate_chars(pname, 24),
-            p.engine().value(),
-            truncate_chars(&p.provider.provider_type, 17),
-            truncate_chars(&p.model.default, 28),
+            "  {}  {}  {}  {}  {}",
+            style::dim(&format!("{:>2}", i + 1)),
+            style::pad(&style::truncate(pname, 24), 24),
+            style::dim(&style::pad(p.engine().value(), 6)),
+            style::dim(&style::pad(
+                &style::truncate(&p.provider.provider_type, 17),
+                17
+            )),
+            style::dim(&style::truncate(&p.model.default, 28)),
         );
     }
-    println!("   n  New profile   ({name} add)");
+    println!(
+        "  {}",
+        style::dim(&format!(
+            "{:>2}  {}   ({} add)",
+            "n",
+            lang::t("新建 profile", "New profile"),
+            name
+        ))
+    );
     println!();
-    println!("  number / name / n / q — also: list · sessions · update · help");
+    println!(
+        "  {}",
+        style::dim(lang::t(
+            "序号 / 名字 / n / q —— 也可输入：list · sessions · update · help",
+            "number / name / n / q — also: list · sessions · update · help",
+        ))
+    );
     loop {
-        print!("\n  select: ");
+        print!("\n  {} ", lang::t("选择:", "select:"));
         io::stdout().flush().context("failed to write to stdout")?;
         let Some(line) = read_line()? else {
             return Ok(MenuInput::Quit); // EOF (a closed pipe) ends the menu.
         };
         match parse_menu_input(&line, profiles) {
-            MenuInput::Invalid => println!("  enter a number, a profile name, n, or q"),
+            MenuInput::Invalid => println!(
+                "  {}",
+                style::yellow(lang::t(
+                    "请输入序号、profile 名字、n 或 q",
+                    "enter a number, a profile name, n, or q"
+                ))
+            ),
             input => return Ok(input),
         }
     }
@@ -119,8 +163,8 @@ fn parse_menu_input(line: &str, profiles: &[Profile]) -> MenuInput {
         return MenuInput::Invalid;
     }
     match line.to_ascii_lowercase().as_str() {
-        "q" | "quit" | "exit" => return MenuInput::Quit,
-        "n" | "new" | "add" => return MenuInput::Add,
+        "q" | "quit" | "exit" | "退" | "退出" => return MenuInput::Quit,
+        "n" | "new" | "add" | "新" | "新建" => return MenuInput::Add,
         "list" | "ls" => return MenuInput::Command(MenuCommand::List),
         "sessions" | "sess" => return MenuInput::Command(MenuCommand::Sessions),
         "update" => return MenuInput::Command(MenuCommand::Update),
@@ -145,25 +189,33 @@ fn parse_menu_input(line: &str, profiles: &[Profile]) -> MenuInput {
 // The action menu
 // ---------------------------------------------------------------------------
 
-/// One profile's action menu. Loops until "back" (0 / empty) — a finished
-/// TUI, a saved edit or a test all return HERE, never to the process exit.
-/// `remove` ends it: the profile is gone, so the profile menu re-lists.
+/// One profile's action menu. Loops until the back option (0 / b / back) —
+/// a finished TUI, a saved edit or a test all return HERE, never to the
+/// process exit. `remove` ends it: the profile is gone, so the profile menu
+/// re-lists.
 fn action_menu(store: &ProfileStore, profile: &Profile) -> Result<()> {
     // The login action only makes sense for official profiles.
     let login = profile.is_official();
     loop {
         println!();
-        println!("  {} — what next?", profile_label(profile));
-        println!("   1  Run a new session");
-        println!("   2  Resume a session…");
-        println!("   3  Test the endpoint");
-        println!("   4  Edit the profile");
-        println!("   5  Show the profile");
-        println!("   6  Remove the profile");
+        println!(
+            "  {} — {}",
+            style::bold(&profile_label(profile)),
+            style::bold(lang::t("接下来？", "what next?"))
+        );
+        println!("   1  {}", lang::t("开新会话", "Run a new session"));
+        println!("   2  {}", lang::t("恢复历史会话…", "Resume a session…"));
+        println!("   3  {}", lang::t("测试接口连通", "Test the endpoint"));
+        println!("   4  {}", lang::t("编辑 profile", "Edit the profile"));
+        println!("   5  {}", lang::t("查看 profile", "Show the profile"));
+        println!("   6  {}", lang::t("删除 profile", "Remove the profile"));
         if login {
-            println!("   7  Log in (official account)");
+            println!(
+                "   7  {}",
+                lang::t("登录官方账号", "Log in (official account)")
+            );
         }
-        println!("   0  Back");
+        println!("   0  {}", style::dim(lang::t("返回上一级", "Back")));
         let Some(choice) = read_action(if login { 7 } else { 6 })? else {
             return Ok(());
         };
@@ -198,27 +250,38 @@ fn resume_sessions(store: &ProfileStore, profile: &Profile) -> Result<()> {
     let mine: Vec<&sessions::Session> =
         pool.iter().filter(|s| s.profile_id == profile.id).collect();
     if mine.is_empty() {
-        println!("  no sessions for this profile yet — run one first");
+        println!(
+            "  {}",
+            style::dim(lang::t(
+                "该 profile 还没有会话——先开一个",
+                "no sessions for this profile yet — run one first"
+            ))
+        );
         return Ok(());
     }
     println!();
     for (i, s) in mine.iter().take(SESSIONS_SHOWN).enumerate() {
+        // The state carries the row colour (green running / dim closed /
+        // yellow starting …); everything secondary recedes (dim).
         println!(
-            "  {:>2}  {:<11}  {:<11}  {}  ({:.8}…)",
-            i + 1,
-            activity.get(&s.session_id).label(),
-            relative_age(s.modified),
-            truncate_chars(&s.preview, 44),
-            s.session_id,
+            "  {}  {}  {}  {}  {}",
+            style::dim(&format!("{:>2}", i + 1)),
+            style::session_state(&activity.get(&s.session_id), 11),
+            style::dim(&style::pad(&relative_age(s.modified), 11)),
+            style::dim(&style::truncate(&s.preview, 44)),
+            style::dim(&format!("({:.8}…)", s.session_id)),
         );
     }
     if mine.len() > SESSIONS_SHOWN {
         println!(
-            "  … {} older sessions not shown",
-            mine.len() - SESSIONS_SHOWN
+            "  … {}",
+            style::dim(lang::t(
+                &format!("{} 个更早的会话未显示", mine.len() - SESSIONS_SHOWN),
+                &format!("{} older sessions not shown", mine.len() - SESSIONS_SHOWN),
+            ))
         );
     }
-    println!("   0  Back");
+    println!("   0  {}", style::dim(lang::t("返回上一级", "Back")));
     let Some(n) = read_action(mine.len().min(SESSIONS_SHOWN))? else {
         return Ok(());
     };
@@ -241,7 +304,13 @@ fn resume_sessions(store: &ProfileStore, profile: &Profile) -> Result<()> {
 
 fn report_exit(code: i32) -> Result<()> {
     if code != 0 {
-        println!("  the CLI exited with {code}");
+        println!(
+            "  {}",
+            style::yellow(lang::t(
+                &format!("CLI 以退出码 {code} 结束"),
+                &format!("the CLI exited with {code}"),
+            ))
+        );
     }
     Ok(())
 }
@@ -258,14 +327,16 @@ enum ActionChoice {
 }
 
 /// Parse one line of an action-style menu: 1-based numbers up to `max`
-/// (Pick carries the number the user typed), 0 / empty / `b` / `back` =
-/// Back, anything else Invalid (re-prompt).
+/// (Pick carries the number the user typed), 0 / empty / `b` / `back` /
+/// `退` = Back, anything else Invalid (re-prompt).
 fn parse_action(line: &str, max: usize) -> ActionChoice {
     let line = line.trim();
     if line.is_empty()
         || line == "0"
         || line.eq_ignore_ascii_case("b")
         || line.eq_ignore_ascii_case("back")
+        || line == "退"
+        || line == "返回"
     {
         return ActionChoice::Back;
     }
@@ -280,7 +351,7 @@ fn parse_action(line: &str, max: usize) -> ActionChoice {
 /// caller's loop ends or re-prompts).
 fn read_action(max: usize) -> Result<Option<usize>> {
     loop {
-        print!("  choice: ");
+        print!("  {} ", lang::t("选择:", "choice:"));
         io::stdout().flush().context("failed to write to stdout")?;
         let Some(line) = read_line()? else {
             return Ok(None);
@@ -288,7 +359,13 @@ fn read_action(max: usize) -> Result<Option<usize>> {
         match parse_action(&line, max) {
             ActionChoice::Back => return Ok(None),
             ActionChoice::Pick(i) => return Ok(Some(i)),
-            ActionChoice::Invalid => println!("  enter a number between 1 and {max} (0 = back)"),
+            ActionChoice::Invalid => println!(
+                "  {}",
+                style::yellow(lang::t(
+                    &format!("请输入 1–{max} 的数字（0 = 返回）"),
+                    &format!("enter a number between 1 and {max} (0 = back)"),
+                ))
+            ),
         }
     }
 }
@@ -306,14 +383,39 @@ fn read_line() -> Result<Option<String>> {
 fn print_help() {
     let name = invoked_name();
     println!();
-    println!("  type a number to pick a profile, a profile NAME to open it directly,");
-    println!("  n to add a profile, q to quit.");
     println!(
-        "  inside a profile: 1 run · 2 resume · 3 test · 4 edit · 5 show · 6 remove · \
-         7 login (official) · 0 back."
+        "  {}",
+        lang::t(
+            "输入序号选择 profile，或直接输入 profile 名字；",
+            "type a number to pick a profile, a profile NAME to open it directly,",
+        )
     );
-    println!("  also: list · sessions · update.");
-    println!("  every command also works standalone: {name} <command> --help");
+    println!(
+        "  {}",
+        lang::t("n 新建 profile，q 退出。", "n to add a profile, q to quit.")
+    );
+    println!(
+        "  {}",
+        lang::t(
+            "profile 内：1 开新会话 · 2 恢复会话 · 3 测试 · 4 编辑 · 5 查看 · 6 删除 · 7 登录（official）· 0 返回上一级",
+            "inside a profile: 1 run · 2 resume · 3 test · 4 edit · 5 show · 6 remove · \
+             7 login (official) · 0 back.",
+        )
+    );
+    println!(
+        "  {}",
+        lang::t(
+            "也可输入：list · sessions · update。",
+            "also: list · sessions · update."
+        )
+    );
+    println!(
+        "  {}",
+        style::dim(lang::t(
+            &format!("每个命令也可单独运行：{name} <command> --help"),
+            &format!("every command also works standalone: {name} <command> --help"),
+        ))
+    );
 }
 
 #[cfg(test)]
@@ -384,6 +486,9 @@ mod tests {
         assert_eq!(parse_action("0", 6), ActionChoice::Back);
         assert_eq!(parse_action(" b ", 6), ActionChoice::Back);
         assert_eq!(parse_action("BACK", 6), ActionChoice::Back);
+        // The back words are bilingual.
+        assert_eq!(parse_action("退", 6), ActionChoice::Back);
+        assert_eq!(parse_action("返回", 6), ActionChoice::Back);
         // Pick carries the 1-based number the user typed.
         assert_eq!(parse_action("2", 6), ActionChoice::Pick(2));
         assert_eq!(parse_action("7", 6), ActionChoice::Invalid);

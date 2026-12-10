@@ -18,3 +18,9 @@ agent-switch-core = { path = "../agent-switch-core" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 uuid = { version = "1", features = ["v4"] }
+
+# Console mode: the interactive output turns on VT processing so the SGR
+# colour sequences render on conhost / PowerShell 5.1 (Windows Terminal
+# already understands them). See src/style.rs.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60", features = ["Win32_System_Console"] }

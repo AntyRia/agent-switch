@@ -344,7 +344,7 @@ impl StoppedOwner {
             .map(|(pid, name)| format!("{name} (pid {pid})"))
             .collect();
         if self.lock_pruned {
-            parts.push("pruned a stale open lock".into());
+            parts.push(crate::lang::t("清掉了过期的打开锁", "pruned a stale open lock").into());
         }
         parts.join(", ")
     }

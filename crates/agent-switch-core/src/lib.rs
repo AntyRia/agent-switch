@@ -9,6 +9,7 @@ pub mod engine;
 pub mod error;
 pub mod health;
 pub mod http;
+pub mod lang;
 pub mod launcher;
 pub mod logging;
 pub mod models;

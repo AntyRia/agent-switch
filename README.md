@@ -163,8 +163,13 @@ agent-switch sessions    # list / resume past conversations
 > **Interactive:** in a terminal, `ags` with no arguments opens a numbered
 > picker — choose a profile by number or name, then run, resume, test,
 > edit, show or remove it (the resume picker lists your sessions, and a
-> session whose window died is reopened on the spot). The guide above still
-> prints when piped or before the first profile exists.
+> session whose window died is reopened on the spot). The menu follows your
+> system language (Chinese on a zh locale; `AGENT_SWITCH_LANG=zh|en`
+> overrides), and every screen offers an explicit back (0). Output carries
+> colour where the states differ — green running / dim closed / yellow
+> starting sessions, green ✓, red ✗, the yellow update notice — and stays
+> plain when piped or under `NO_COLOR`. The guide above still prints when
+> piped or before the first profile exists.
 
 ## Installation
 

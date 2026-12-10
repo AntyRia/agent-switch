@@ -19,6 +19,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Internal commands work at the prompt: `list`, `sessions`, `update`,
   `help`, `n` (new profile), `q` (quit). Pipes, scripts and the first run
   keep the quick-start guide; every subcommand stays available unchanged.
+- **The interactive menu speaks your language.** Labels, prompts and the
+  add/remove wizards render in Chinese on a zh locale (the Windows user
+  locale, or `LANG` / `LC_ALL` on Unix) and English otherwise;
+  `AGENT_SWITCH_LANG=zh|en` overrides the machine. Every screen but the
+  profile list carries an explicit back option (0 / b / back / 退), the
+  back words are bilingual, and the add wizard gained a back escape (b at
+  the name prompt cancels without saving).
+- **Colour where the states differ.** A minimal ANSI palette, gated on a
+  real terminal (`NO_COLOR`, `TERM=dumb` and pipes stay plain): the session
+  state is the colour carrier — green 运行中, dim 已关闭, yellow 启动中 /
+  未知, cyan 后台 — plus green ✓ verdicts, red ✗ failures, the yellow
+  update notice, dim hints/previews and a green download bar. Windows
+  consoles get VT processing enabled first, so conhost / PowerShell 5.1
+  render the sequences instead of printing `←[32m`. Tables and menu columns
+  now size on DISPLAY width, so Chinese names and previews no longer slide
+  the columns out of alignment.
 - **`ags` — a short alias for the CLI.** Every `agent-switch` command can
   now be typed `ags`: the CLI package ships a second binary built from the
   same source, and help / `--version` / the quick-start guide / every hint

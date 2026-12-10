@@ -17,7 +17,7 @@ use clap::{FromArgMatches, Parser, Subcommand};
 use agent_switch_core::{
     claude, codex,
     engine::Engine,
-    health, launcher, logging, models,
+    health, lang, launcher, logging, models,
     profile::{CodexConfig, ModelConfig, Profile, ProviderConfig},
     profile_store::ProfileStore,
     runtime, sessions,
@@ -169,12 +169,13 @@ pub fn run() {
     if let Err(err) = dispatch(cli, &store) {
         logging::error(&format!("cli error: {err:#}"));
         // The full anyhow chain: terminal and log agree on what failed.
-        eprintln!("error: {err:#}");
+        eprintln!("{} {err:#}", style::red("error:"));
         std::process::exit(1);
     }
 }
 
 mod interactive;
+mod style;
 
 fn dispatch(cli: Cli, store: &ProfileStore) -> Result<()> {
     // No subcommand: the interactive picker in a terminal (once profiles
@@ -215,7 +216,12 @@ fn dispatch(cli: Cli, store: &ProfileStore) -> Result<()> {
 /// Quick-start guide printed when the binary runs without a subcommand.
 pub(crate) fn print_guide() {
     let name = invoked_name();
-    println!("{name} — profile-driven Codex / Claude multi-provider launcher");
+    println!(
+        "{}",
+        style::bold(&format!(
+            "{name} — profile-driven Codex / Claude multi-provider launcher"
+        ))
+    );
     println!();
     println!("Quick start:");
     println!("  1. {name} doctor      check the local Codex / Claude CLIs");
@@ -231,10 +237,18 @@ pub(crate) fn print_guide() {
     println!();
     if name == "agent-switch" {
         println!(
-            "Tip: 'ags' is a short alias — 'ags add' works everywhere 'agent-switch add' does."
+            "{}",
+            style::dim(
+                "Tip: 'ags' is a short alias — 'ags add' works everywhere 'agent-switch add' does."
+            )
         );
     }
-    println!("Run '{name} <command> --help' for details on one command.");
+    println!(
+        "{}",
+        style::dim(&format!(
+            "Run '{name} <command> --help' for details on one command."
+        ))
+    );
 }
 
 /// Shared "profile not found" message with a pointer to `list`.
@@ -263,27 +277,16 @@ pub(crate) fn profile_label(p: &Profile) -> String {
     format!("\"{}\" ({short}{ellipsis})", p.name)
 }
 
-/// Truncate a string (char-safe, like the sessions preview) with an ellipsis
-/// when it exceeds `cap` characters.
-pub(crate) fn truncate_chars(text: &str, cap: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= cap {
-        text.to_string()
-    } else {
-        chars[..cap].iter().collect::<String>() + "…"
-    }
-}
-
 /// Friendly missing-CLI notice (spec wording + the npm install command).
 fn print_cli_missing(engine: Engine) {
     match engine {
         Engine::Codex => {
-            println!("Codex CLI not found.");
+            println!("Codex CLI {}.", style::red("not found"));
             println!("Please install Codex CLI first:");
             println!("  npm install -g @openai/codex");
         }
         Engine::Claude => {
-            println!("Claude CLI not found.");
+            println!("Claude CLI {}.", style::red("not found"));
             println!("Please install Claude CLI first:");
             println!("  npm install -g @anthropic-ai/claude-code");
         }
@@ -303,42 +306,45 @@ fn cmd_init(store: &ProfileStore) -> Result<()> {
 pub(crate) fn cmd_list(store: &ProfileStore) -> Result<()> {
     let profiles = store.list()?;
     if profiles.is_empty() {
-        println!("no profiles yet — run: agent-switch add");
+        println!(
+            "{}",
+            style::dim(&format!(
+                "{} — run: {} add",
+                lang::t("还没有 profile", "no profiles yet"),
+                invoked_name()
+            ))
+        );
         return Ok(());
     }
     // Cells are capped so one long name or model id cannot push the table
-    // off an 80-column terminal; `show` carries the full values.
+    // off an 80-column terminal; `show` carries the full values. Columns
+    // size on DISPLAY width — the names are often Chinese (2 columns a
+    // character), and char counting would slide every column after them.
     const CELL_CAP: usize = 32;
-    let mut id_w = 2usize;
-    let mut name_w = 4usize;
-    let mut cli_w = 3usize;
+    let mut id_w = style::width("ID");
+    let mut name_w = style::width(lang::t("名称", "NAME"));
+    let mut cli_w = style::width("CLI");
     for p in &profiles {
-        id_w = id_w.max(p.id.chars().count());
-        name_w = name_w.max(truncate_chars(&p.name, CELL_CAP).chars().count());
-        cli_w = cli_w.max(p.engine().value().len());
+        id_w = id_w.max(style::width(&p.id));
+        name_w = name_w.max(style::width(&style::truncate(&p.name, CELL_CAP)));
+        cli_w = cli_w.max(style::width(p.engine().value()));
     }
     let header = format!(
-        "{:<w1$}  {:<w2$}  {:<w3$}  {}",
-        "ID",
-        "NAME",
-        "CLI",
-        "MODEL",
-        w1 = id_w,
-        w2 = name_w,
-        w3 = cli_w
+        "{}  {}  {}  {}",
+        style::pad(lang::t("ID", "ID"), id_w),
+        style::pad(lang::t("名称", "NAME"), name_w),
+        style::pad("CLI", cli_w),
+        lang::t("模型", "MODEL"),
     );
-    println!("{header}");
-    println!("{}", "-".repeat(header.chars().count()));
+    println!("{}", style::bold(&header));
+    println!("{}", style::dim(&"-".repeat(style::width(&header))));
     for p in &profiles {
         println!(
-            "{:<w1$}  {:<w2$}  {:<w3$}  {}",
-            p.id,
-            truncate_chars(&p.name, CELL_CAP),
-            p.engine().value(),
-            truncate_chars(&p.model.default, CELL_CAP),
-            w1 = id_w,
-            w2 = name_w,
-            w3 = cli_w
+            "{}  {}  {}  {}",
+            style::pad(&p.id, id_w),
+            style::pad(&style::truncate(&p.name, CELL_CAP), name_w),
+            style::pad(p.engine().value(), cli_w),
+            style::truncate(&p.model.default, CELL_CAP),
         );
     }
     Ok(())
@@ -407,19 +413,34 @@ fn mask_key(key: &str) -> String {
 /// prompts loop until the profile validates, or piped input runs out
 /// (EOF), which exits with the errors printed.
 pub(crate) fn cmd_add(store: &ProfileStore) -> Result<()> {
-    println!("Creating a new profile — press Enter to accept the [default].");
+    println!(
+        "{}",
+        style::dim(lang::t(
+            "创建新 profile——直接回车使用默认值；输入 b 返回上一级。",
+            "Creating a new profile — press Enter to accept the [default]. b = back.",
+        ))
+    );
     let stdin = io::stdin();
     let mut lines = stdin.lock().lines();
     let mut exhausted = false;
     loop {
-        let profile = read_profile_answers(&mut lines, &mut exhausted)?;
+        let Some(profile) = read_profile_answers(&mut lines, &mut exhausted)? else {
+            println!("{}", style::dim(lang::t("已取消", "aborted")));
+            return Ok(());
+        };
         let errors = validation::validate_profile(&profile);
         if errors.is_empty() {
             return save_new_profile(store, &profile);
         }
-        println!("Invalid profile — check the values below:");
+        println!(
+            "{}",
+            style::yellow(lang::t(
+                "profile 无效——请检查以下各项：",
+                "Invalid profile — check the values below:"
+            ))
+        );
         for e in &errors {
-            println!("  - {e}");
+            println!("{}", style::yellow(&format!("  - {e}")));
         }
         if exhausted {
             // Piped input ran out: nothing left to re-ask.
@@ -430,25 +451,55 @@ pub(crate) fn cmd_add(store: &ProfileStore) -> Result<()> {
 }
 
 /// One pass through the `add` prompts: every answer, the auto-generated id
-/// and the assembled profile.
+/// and the assembled profile. `None` = the back escape was typed, so the
+/// wizard cancels without saving.
 fn read_profile_answers<'a>(
     lines: &mut io::Lines<io::StdinLock<'a>>,
     exhausted: &mut bool,
-) -> Result<Profile> {
-    let name = ask_line(lines, "Profile name:", exhausted)?;
-    println!("CLI protocol: codex = OpenAI, claude = Anthropic");
-    let cli_raw = ask_line(lines, "CLI [codex / claude] (default codex):", exhausted)?;
+) -> Result<Option<Profile>> {
+    let name = ask_line(lines, lang::t("Profile 名称：", "Profile name:"), exhausted)?;
+    // The back escape: b / back / 0 / 退 at the first prompt cancels the
+    // wizard (the retry loop re-offers it after a validation failure).
+    if matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "b" | "back" | "0" | "退" | "退出" | "返回"
+    ) {
+        return Ok(None);
+    }
+    println!(
+        "{}",
+        style::dim(lang::t(
+            "CLI 协议：codex = OpenAI，claude = Anthropic",
+            "CLI protocol: codex = OpenAI, claude = Anthropic",
+        ))
+    );
+    let cli_raw = ask_line(
+        lines,
+        lang::t(
+            "CLI [codex / claude]（默认 codex）：",
+            "CLI [codex / claude] (default codex):",
+        ),
+        exhausted,
+    )?;
     let cli = match cli_raw.as_str() {
         "" => "codex".to_string(),
         c => c.trim().to_ascii_lowercase(),
     };
     println!(
-        "  provider types: relay = third-party relay API · vllm = self-hosted \
-         (vLLM / SGLang / llama.cpp …) · official = vendor API / subscription login"
+        "  {}",
+        style::dim(lang::t(
+            "供应商类型：relay = 第三方中转 API · vllm = 自建（vLLM / SGLang / llama.cpp …）· \
+             official = 官方 API / 订阅登录",
+            "provider types: relay = third-party relay API · vllm = self-hosted \
+             (vLLM / SGLang / llama.cpp …) · official = vendor API / subscription login",
+        ))
     );
     let type_raw = ask_line(
         lines,
-        "Provider type [relay / vllm / official] (default relay):",
+        lang::t(
+            "供应商类型 [relay / vllm / official]（默认 relay）：",
+            "Provider type [relay / vllm / official] (default relay):",
+        ),
         exhausted,
     )?;
     let provider_type = match type_raw.as_str() {
@@ -467,7 +518,10 @@ fn read_profile_answers<'a>(
         // the vendor default (recorded for display, never sent as override).
         let raw = ask_line(
             lines,
-            "Base URL (official: leave empty for the vendor default):",
+            lang::t(
+                "Base URL（official：留空 = 供应商默认）：",
+                "Base URL (official: leave empty for the vendor default):",
+            ),
             exhausted,
         )?;
         if raw.is_empty() {
@@ -481,22 +535,34 @@ fn read_profile_answers<'a>(
     } else {
         ask_line(
             lines,
-            "Base URL (e.g. https://api.example.com/v1):",
+            lang::t(
+                "Base URL（例：https://api.example.com/v1）：",
+                "Base URL (e.g. https://api.example.com/v1):",
+            ),
             exhausted,
         )?
     };
     let api_key = ask_line(
         lines,
         if provider_type == "official" {
-            "API Key (official: optional — a subscription login via `login` also works; leave empty to use login):"
+            lang::t(
+                "API Key（official：可选——也可用 `login` 订阅登录；留空则使用登录）：",
+                "API Key (official: optional — a subscription login via `login` also works; leave empty to use login):",
+            )
         } else {
-            "API Key (leave empty only for local servers with no auth):"
+            lang::t(
+                "API Key（仅本地无鉴权服务可留空）：",
+                "API Key (leave empty only for local servers with no auth):",
+            )
         },
         exhausted,
     )?;
     let model = ask_line(
         lines,
-        "Default model (e.g. gpt-5 / claude-sonnet-4-5):",
+        lang::t(
+            "默认模型（例：gpt-5 / claude-sonnet-4-5）：",
+            "Default model (e.g. gpt-5 / claude-sonnet-4-5):",
+        ),
         exhausted,
     )?;
     // Key transport is only meaningful for the claude engine, and fixed to
@@ -504,7 +570,10 @@ fn read_profile_answers<'a>(
     let auth_mode = if cli == "claude" && provider_type != "official" {
         let raw = ask_line(
             lines,
-            "Key mode [auth_token/api_key] (default auth_token):",
+            lang::t(
+                "Key 模式 [auth_token/api_key]（默认 auth_token）：",
+                "Key mode [auth_token/api_key] (default auth_token):",
+            ),
             exhausted,
         )?;
         match raw.as_str() {
@@ -530,7 +599,7 @@ fn read_profile_answers<'a>(
         provider_name
     };
 
-    Ok(Profile {
+    Ok(Some(Profile {
         id: id.clone(),
         name,
         description: String::new(),
@@ -554,7 +623,7 @@ fn read_profile_answers<'a>(
         },
         codex: CodexConfig { provider_name },
         cli,
-    })
+    }))
 }
 
 /// Save a validated profile and print the creation summary + next steps.
@@ -564,12 +633,25 @@ fn save_new_profile(store: &ProfileStore, profile: &Profile) -> Result<()> {
     let path = store.save(profile, None)?;
     logging::info(&format!("created profile {id}"));
     let name = invoked_name();
-    println!("Created {}", path.display());
+    println!(
+        "{} {}",
+        style::green(lang::t("已创建", "Created")),
+        path.display()
+    );
     println!("ID: {id}");
     println!();
-    println!("Next steps:");
-    println!("  {name} test {id}    check the endpoint");
-    println!("  {name} run {id}     launch the CLI with this profile");
+    println!("{}", style::bold(lang::t("下一步：", "Next steps:")));
+    println!(
+        "  {name} test {id}    {}",
+        style::dim(lang::t("测试接口连通", "check the endpoint"))
+    );
+    println!(
+        "  {name} run {id}     {}",
+        style::dim(lang::t(
+            "用该 profile 启动 CLI",
+            "launch the CLI with this profile"
+        ))
+    );
     Ok(())
 }
 
@@ -641,7 +723,7 @@ pub(crate) fn cmd_edit(store: &ProfileStore, id: &str) -> Result<()> {
         }
         std::process::exit(1);
     }
-    println!("saved");
+    println!("{}", style::green(lang::t("已保存", "saved")));
     Ok(())
 }
 
@@ -652,7 +734,11 @@ pub(crate) fn cmd_remove(store: &ProfileStore, id: &str, yes: bool) -> Result<()
     let profile = get_profile(store, id)?;
     let label = profile_label(&profile);
     if !yes {
-        print!("Delete {label}? [y/N] ");
+        print!(
+            "{} {}",
+            lang::t(&format!("删除 {label}？"), &format!("Delete {label}?")),
+            style::dim("[y/N]")
+        );
         io::stdout().flush().context("failed to write to stdout")?;
         let line = io::stdin()
             .lock()
@@ -663,13 +749,14 @@ pub(crate) fn cmd_remove(store: &ProfileStore, id: &str, yes: bool) -> Result<()
             .unwrap_or_default()
             .trim()
             .to_lowercase();
-        if line != "y" && line != "yes" {
-            println!("aborted");
+        // "是" answers the Chinese prompt; y/yes the English one.
+        if line != "y" && line != "yes" && line != "是" {
+            println!("{}", style::dim(lang::t("已取消", "aborted")));
             return Ok(());
         }
     }
     store.delete(id)?;
-    println!("Deleted {label}");
+    println!("{} {label}", style::green(lang::t("已删除", "Deleted")));
     Ok(())
 }
 
@@ -694,8 +781,7 @@ pub(crate) fn cmd_test(store: &ProfileStore, id: &str) -> Result<()> {
     println!("Profile:  {}", p.id);
     println!("Endpoint: {}", p.provider.base_url);
     println!("Model:    {}", p.model.default);
-    let mark = if result.ok { "✓" } else { "✗" };
-    println!("Connection: {mark} {}", result.message);
+    println!("Connection: {} {}", style::mark(result.ok), result.message);
     if !result.ok {
         std::process::exit(1);
     }
@@ -745,77 +831,94 @@ pub(crate) fn cmd_sessions(store: &ProfileStore) -> Result<()> {
     let pool = sessions::list_sessions(store)?;
     let activity = sessions::session_activities(store);
     if pool.is_empty() {
-        println!("no sessions yet — launch a profile first");
+        println!(
+            "{}",
+            style::dim(lang::t(
+                "还没有会话——先启动一个 profile",
+                "no sessions yet — launch a profile first"
+            ))
+        );
         return Ok(());
     }
     // NAME shows what the user called the profile; PROFILE keeps the id —
-    // it is the resume handle. Names are capped so one long name cannot
-    // push the table off the terminal.
+    // it is the resume handle. Cells are capped on DISPLAY columns (the
+    // names and previews are often Chinese) so one long value cannot push
+    // the table off the terminal; the STATE column carries the state
+    // colour (see style::session_state).
     let profiles = store.list().unwrap_or_default();
     let names: std::collections::HashMap<&str, &str> = profiles
         .iter()
         .map(|p| (p.id.as_str(), p.name.as_str()))
         .collect();
-    let mut id_w = 7usize;
-    let mut name_w = 4usize;
+    const NAME_CAP: usize = 28;
+    const PREVIEW_CAP: usize = 48;
+    let mut id_w = style::width(lang::t("PROFILE", "PROFILE"));
+    let mut name_w = style::width(lang::t("名称", "NAME"));
     for s in &pool {
-        id_w = id_w.max(s.profile_id.chars().count());
-        name_w = name_w.max(
-            names
-                .get(s.profile_id.as_str())
-                .map(|n| truncate_chars(n, 28).chars().count())
-                .unwrap_or(0),
-        );
+        id_w = id_w.max(style::width(&s.profile_id));
+        name_w = name_w.max(style::width(&style::truncate(
+            names.get(s.profile_id.as_str()).copied().unwrap_or(""),
+            NAME_CAP,
+        )));
     }
     let header = format!(
-        "{:<36}  {:<6}  {:<w2$}  {:<w3$}  {:<11}  {:<11}  {}",
-        "SESSION",
-        "CLI",
-        "NAME",
-        "PROFILE",
-        "STATE",
-        "LAST ACTIVE",
-        "PREVIEW",
-        w2 = name_w,
-        w3 = id_w
+        "{}  {}  {}  {}  {}  {}  {}",
+        style::pad(lang::t("会话", "SESSION"), 36),
+        style::pad("CLI", 6),
+        style::pad(lang::t("名称", "NAME"), name_w),
+        style::pad(lang::t("PROFILE", "PROFILE"), id_w),
+        style::pad(lang::t("状态", "STATE"), 11),
+        style::pad(lang::t("最近活动", "LAST ACTIVE"), 11),
+        lang::t("预览", "PREVIEW"),
     );
-    println!("{header}");
-    println!("{}", "-".repeat(header.chars().count()));
+    println!("{}", style::bold(&header));
+    println!("{}", style::dim(&"-".repeat(style::width(&header))));
     for s in &pool {
+        let name = names.get(s.profile_id.as_str()).copied().unwrap_or("");
         println!(
-            "{:<36}  {:<6}  {:<w2$}  {:<w3$}  {:<11}  {:<11}  {}",
-            truncate_chars(&s.session_id, 48),
-            s.engine.value(),
-            truncate_chars(names.get(s.profile_id.as_str()).copied().unwrap_or(""), 28),
-            s.profile_id,
-            activity.get(&s.session_id).label(),
-            relative_age(s.modified),
-            truncate_chars(&s.preview, 48),
-            w2 = name_w,
-            w3 = id_w
+            "{}  {}  {}  {}  {}  {}  {}",
+            style::pad(&style::truncate(&s.session_id, 36), 36),
+            style::pad(s.engine.value(), 6),
+            style::pad(&style::truncate(name, NAME_CAP), name_w),
+            style::pad(&s.profile_id, id_w),
+            style::session_state(&activity.get(&s.session_id), 11),
+            style::dim(&style::pad(&relative_age(s.modified), 11)),
+            style::dim(&style::truncate(&s.preview, PREVIEW_CAP)),
         );
     }
     let name = invoked_name();
-    println!("\nresume: {name} run <PROFILE> -- --resume <SESSION>  (claude profiles)");
-    println!("        {name} run <PROFILE> -- resume <SESSION>    (codex profiles)");
+    println!(
+        "\n{}",
+        style::dim(&format!(
+            "resume: {name} run <PROFILE> -- --resume <SESSION>  {}",
+            lang::t("（claude）", "(claude profiles)")
+        ))
+    );
+    println!(
+        "{}",
+        style::dim(&format!(
+            "        {name} run <PROFILE> -- resume <SESSION>    {}",
+            lang::t("（codex）", "(codex profiles)")
+        ))
+    );
     Ok(())
 }
 
 /// "just now" / "N m ago" / "N h ago" / "N d ago" / a date past ~60 days —
-/// a bare day count that far stops being useful.
+/// a bare day count that far stops being useful. Bilingual like the menus.
 pub(crate) fn relative_age(modified: SystemTime) -> String {
     let secs = SystemTime::now()
         .duration_since(modified)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     if secs < 60 {
-        "just now".to_string()
+        lang::t("刚刚", "just now").to_string()
     } else if secs < 3600 {
-        format!("{} m ago", secs / 60)
+        format!("{} {}", secs / 60, lang::t("分钟前", "m ago"))
     } else if secs < 86400 {
-        format!("{} h ago", secs / 3600)
+        format!("{} {}", secs / 3600, lang::t("小时前", "h ago"))
     } else if secs < 60 * 86400 {
-        format!("{} d ago", secs / 86400)
+        format!("{} {}", secs / 86400, lang::t("天前", "d ago"))
     } else {
         let stamp = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -903,12 +1006,12 @@ pub(crate) fn run_session(
         match models::sync_profile_models(store, &profile) {
             Ok((p, note)) => {
                 if let Some(n) = note {
-                    println!("note: {n}");
+                    println!("{}", style::dim(&format!("note: {n}")));
                 }
                 p
             }
             Err(e) => {
-                println!("note: model sync skipped: {e}");
+                println!("{}", style::dim(&format!("note: model sync skipped: {e}")));
                 profile
             }
         }
@@ -922,7 +1025,11 @@ pub(crate) fn run_session(
         // The reopen is not a silent mystery: say what the takeover stopped.
         if let Some(report) = takeover.filter(|r| !r.is_empty()) {
             println!(
-                "note: stopped the stale process of a previous window — {}",
+                "{} — {}",
+                style::yellow(lang::t(
+                    "note: 停掉了上一个窗口残留的进程",
+                    "note: stopped the stale process of a previous window",
+                )),
                 report.describe()
             );
         }
@@ -1023,7 +1130,13 @@ pub(crate) fn run_login(store: &ProfileStore, id: &str, workspace: Option<PathBu
 
     let code = launcher::login_in_runtime(&runtime, &profile, &workspace)?;
     if code == 0 {
-        println!("Login complete — this profile now uses the official account (no key needed).");
+        println!(
+            "{}",
+            style::green(lang::t(
+                "登录完成——该 profile 现在使用官方账号（无需 API Key）。",
+                "Login complete — this profile now uses the official account (no key needed).",
+            ))
+        );
     }
     let _ = runtime::cleanup(store);
     Ok(code)
@@ -1033,18 +1146,21 @@ pub(crate) fn run_login(store: &ProfileStore, id: &str, workspace: Option<PathBu
 fn cmd_doctor(store: &ProfileStore) -> Result<()> {
     let mut ok_all = true;
     if codex::find_codex().is_ok() {
-        println!("Codex CLI: ✓ Found");
+        println!("Codex CLI: {} Found", style::green("✓"));
         match agent_switch_core::cli_health::ensure_ready(Engine::Codex) {
             Ok(v) => println!("Codex Version: {v}"),
             Err(error) => {
-                println!("Codex installation unhealthy: {error}");
+                println!(
+                    "{}",
+                    style::red(&format!("Codex installation unhealthy: {error}"))
+                );
                 ok_all = false;
             }
         }
     } else {
         // Exact spec wording for the not-found case (todo §4.1), plus the
         // npm install command.
-        println!("Codex CLI not found.");
+        println!("Codex CLI {}.", style::red("not found"));
         println!();
         println!("Please install Codex CLI first:");
         println!("  npm install -g @openai/codex");
@@ -1054,17 +1170,23 @@ fn cmd_doctor(store: &ProfileStore) -> Result<()> {
     // so a missing binary is a warning, not a failure.
     if claude::find_claude().is_ok() {
         println!();
-        println!("Claude CLI: ✓ Found");
+        println!("Claude CLI: {} Found", style::green("✓"));
         match agent_switch_core::cli_health::ensure_ready(Engine::Claude) {
             Ok(v) => println!("Claude Version: {v}"),
             Err(error) => {
-                println!("Claude installation unhealthy: {error}");
+                println!(
+                    "{}",
+                    style::red(&format!("Claude installation unhealthy: {error}"))
+                );
                 ok_all = false;
             }
         }
     } else {
         println!();
-        println!("Claude CLI: ✗ not found (optional; required for claude profiles)");
+        println!(
+            "Claude CLI: {} not found (optional; required for claude profiles)",
+            style::red("✗")
+        );
         println!("  npm install -g @anthropic-ai/claude-code");
     }
     println!();
@@ -1073,15 +1195,29 @@ fn cmd_doctor(store: &ProfileStore) -> Result<()> {
     let runtime_dir = store.runtime_dir();
     let name = invoked_name();
     if profiles_dir.is_dir() {
-        println!("Profile Directory: ✓ {}", profiles_dir.display());
+        println!(
+            "Profile Directory: {} {}",
+            style::green("✓"),
+            profiles_dir.display()
+        );
     } else {
-        println!("Profile Directory: ✗ missing (hint: run {name} init)");
+        println!(
+            "Profile Directory: {} missing (hint: run {name} init)",
+            style::red("✗")
+        );
         ok_all = false;
     }
     if runtime_dir.is_dir() {
-        println!("Runtime Directory: ✓ {}", runtime_dir.display());
+        println!(
+            "Runtime Directory: {} {}",
+            style::green("✓"),
+            runtime_dir.display()
+        );
     } else {
-        println!("Runtime Directory: ✗ missing (hint: run {name} init)");
+        println!(
+            "Runtime Directory: {} missing (hint: run {name} init)",
+            style::red("✗")
+        );
         ok_all = false;
     }
     if ok_all {
@@ -1135,7 +1271,7 @@ fn cmd_settings(edit: bool) -> Result<()> {
         if !status.success() {
             bail!("editor exited with status {status:?}; settings left unchanged");
         }
-        println!("saved");
+        println!("{}", style::green(lang::t("已保存", "saved")));
         return Ok(());
     }
     let s = Settings::load();
@@ -1182,7 +1318,8 @@ fn maybe_print_update_notice() {
         if update::is_newer(&release.tag_name) {
             let name = invoked_name();
             eprintln!(
-                "note: {name} {} is available (you have {}) — run `{name} update`",
+                "{} {name} {} is available (you have {}) — run `{name} update`",
+                style::yellow("note:"),
                 release.version(),
                 update::current_version(),
             );
@@ -1208,7 +1345,7 @@ pub(crate) fn cmd_update(check_only: bool) -> Result<()> {
     // A forced check bypasses the cache: on a slow GitHub it can take a
     // few seconds — say so instead of leaving dead air (terminal only).
     if io::stderr().is_terminal() {
-        eprintln!("Checking releases …");
+        eprintln!("{}", style::dim("Checking releases …"));
     }
     match update::check(true, Duration::from_secs(10)) {
         update::CheckOutcome::Unavailable => {
@@ -1218,14 +1355,24 @@ pub(crate) fn cmd_update(check_only: bool) -> Result<()> {
             println!(
                 "Latest release:  {}{}",
                 release.tag_name,
-                if cached { " (cached)" } else { "" }
+                if cached {
+                    style::dim(" (cached)")
+                } else {
+                    String::new()
+                }
             );
             if !update::is_newer(&release.tag_name) {
-                println!("Already up to date.");
+                println!(
+                    "{}",
+                    style::green(lang::t("已是最新版本。", "Already up to date."))
+                );
                 return Ok(());
             }
             if check_only {
-                println!("Update available.");
+                println!(
+                    "{}",
+                    style::yellow(lang::t("有可用更新。", "Update available."))
+                );
                 return Ok(());
             }
             let asset = update::asset_for(&release, update::PackageKind::Cli).ok_or_else(|| {
@@ -1257,10 +1404,15 @@ pub(crate) fn cmd_update(check_only: bool) -> Result<()> {
             downloaded?;
 
             match update::verify_against_sums(&release, &asset.name, &zip_path)? {
-                Some(digest) => eprintln!("SHA-256 verified: {digest}"),
-                None => {
-                    eprintln!("note: no checksum published for this asset — verification skipped")
-                }
+                Some(digest) => eprintln!(
+                    "{} {}",
+                    style::green("SHA-256 verified:"),
+                    style::dim(&digest)
+                ),
+                None => eprintln!(
+                    "{}",
+                    style::dim("note: no checksum published for this asset — verification skipped")
+                ),
             }
 
             update::extract_cli_binary(&zip_path, &new_bin).context("extracting the zip failed")?;
@@ -1292,7 +1444,12 @@ pub(crate) fn cmd_update(check_only: bool) -> Result<()> {
             };
             let _ = std::fs::remove_dir_all(&dir);
 
-            println!("Updated {} → {}", current.display(), release.version());
+            println!(
+                "{} {} → {}",
+                style::green(lang::t("已更新", "Updated")),
+                current.display(),
+                release.version()
+            );
             if alias_updated {
                 println!("Alias updated: {}", alias_current.display());
             }
@@ -1339,7 +1496,8 @@ impl ProgressReporter {
             let filled = (pct as usize * WIDTH) / 100;
             let bar = "#".repeat(filled) + &"-".repeat(WIDTH - filled);
             eprint!(
-                "\r  [{bar}] {pct:>3}%  {} / {}",
+                "\r  {} {pct:>3}%  {} / {}",
+                style::green(&format!("[{bar}]")),
                 human_bytes(done),
                 human_bytes(total)
             );
