@@ -21,7 +21,11 @@ const PAYLOAD: &[u8] = b"#!/bin/sh\necho fake agent-switch 99.0.0\n";
 /// the platform-named binary (`agent-switch.exe` on Windows, bare elsewhere),
 /// and `extract_cli_binary` looks for exactly that name.
 fn bin_name() -> &'static str {
-    if cfg!(windows) { "agent-switch.exe" } else { "agent-switch" }
+    if cfg!(windows) {
+        "agent-switch.exe"
+    } else {
+        "agent-switch"
+    }
 }
 
 fn build_zip(dir: &std::path::Path, binary_name: &str, content: &[u8]) -> std::path::PathBuf {
@@ -88,8 +92,9 @@ fn handle_request(mut stream: TcpStream, dir: &std::path::Path) {
             let _ = stream.write_all(&body);
         }
         Err(_) => {
-            let _ = stream
-                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            let _ = stream.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
         }
     }
     let _ = stream.flush();
@@ -117,11 +122,7 @@ fn start_server(dir: &std::path::Path) -> (String, Arc<AtomicBool>, std::thread:
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    (
-        format!("http://127.0.0.1:{port}"),
-        stop,
-        handle,
-    )
+    (format!("http://127.0.0.1:{port}"), stop, handle)
 }
 
 #[test]
@@ -162,11 +163,9 @@ fn update_pipeline_download_verify_extract_replace() {
     let got = dir.join("dl/test-payload.zip");
     std::fs::create_dir_all(got.parent().unwrap()).unwrap();
     let mut progress_calls = 0u64;
-    let done = download(
-        &release.assets[0].browser_download_url,
-        &got,
-        |_, _| progress_calls += 1,
-    )
+    let done = download(&release.assets[0].browser_download_url, &got, |_, _| {
+        progress_calls += 1
+    })
     .unwrap();
     assert_eq!(done, std::fs::metadata(&got).unwrap().len());
     assert!(done > 0 && progress_calls > 0);
@@ -200,12 +199,7 @@ fn update_pipeline_download_verify_extract_replace() {
             }],
             ..release.clone()
         };
-        assert_eq!(
-            asset_for(&named, PackageKind::Cli)
-                .unwrap()
-                .name,
-            want_name
-        );
+        assert_eq!(asset_for(&named, PackageKind::Cli).unwrap().name, want_name);
     }
 
     // --- extract the binary out of the zip ---

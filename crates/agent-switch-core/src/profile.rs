@@ -124,8 +124,14 @@ impl Profile {
             s.push_str(&format!("cli = {}\n", toml_str(&self.cli)));
         }
         s.push_str("\n[provider]\n");
-        s.push_str(&format!("type = {}\n", toml_str(&self.provider.provider_type)));
-        s.push_str(&format!("base_url = {}\n", toml_str(&self.provider.base_url)));
+        s.push_str(&format!(
+            "type = {}\n",
+            toml_str(&self.provider.provider_type)
+        ));
+        s.push_str(&format!(
+            "base_url = {}\n",
+            toml_str(&self.provider.base_url)
+        ));
         if let Some(key) = &self.provider.api_key {
             s.push_str(&format!("api_key = {}\n", toml_str(key)));
         }
@@ -147,7 +153,10 @@ impl Profile {
                 .iter()
                 .map(|m| toml::Value::String(m.clone()))
                 .collect();
-            s.push_str(&format!("models = {}\n", toml::Value::Array(list).to_string()));
+            s.push_str(&format!(
+                "models = {}\n",
+                toml::Value::Array(list).to_string()
+            ));
         }
         if let Some(window) = self.model.context_window {
             s.push_str(&format!("context_window = {window}\n"));

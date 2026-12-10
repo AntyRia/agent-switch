@@ -98,7 +98,9 @@ mod tests {
                 context_window: None,
                 models: Vec::new(),
             },
-            codex: CodexConfig { provider_name: "t".into() },
+            codex: CodexConfig {
+                provider_name: "t".into(),
+            },
             cli: cli.into(),
         }
     }
@@ -119,7 +121,10 @@ mod tests {
     fn key_env_varies_by_engine_and_auth_mode() {
         let p = profile("claude");
         assert_eq!(p.engine().key_env(None), "ANTHROPIC_AUTH_TOKEN");
-        assert_eq!(p.engine().key_env(Some("auth_token")), "ANTHROPIC_AUTH_TOKEN");
+        assert_eq!(
+            p.engine().key_env(Some("auth_token")),
+            "ANTHROPIC_AUTH_TOKEN"
+        );
         assert_eq!(p.engine().key_env(Some("api_key")), "ANTHROPIC_API_KEY");
         assert_eq!(profile("codex").engine().key_env(None), "OPENAI_API_KEY");
     }

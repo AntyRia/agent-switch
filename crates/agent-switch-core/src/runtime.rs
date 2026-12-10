@@ -276,16 +276,19 @@ fn daemon_pid_from_file(path: &Path) -> Option<u32> {
 #[cfg(windows)]
 fn stop_codex_pid(pid: u32, image_dir: &Path) -> bool {
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
+        OpenProcess, TerminateProcess, PROCESS_QUERY_INFORMATION, PROCESS_TERMINATE,
     };
 
     let handle = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_TERMINATE, 0, pid) };
     if handle.is_null() {
         return false; // the pid file is stale: the process is gone
     }
-    let image = process_image_path(handle)
-        .map(|image| image.replace('/', "\\").to_ascii_lowercase());
-    let want = image_dir.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    let image =
+        process_image_path(handle).map(|image| image.replace('/', "\\").to_ascii_lowercase());
+    let want = image_dir
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
     let matches_image = image.as_deref().is_some_and(|image| image.contains(&want));
     let killed = matches_image && unsafe { TerminateProcess(handle, 0) } != 0;
     unsafe {
@@ -298,9 +301,7 @@ fn stop_codex_pid(pid: u32, image_dir: &Path) -> bool {
 #[cfg(windows)]
 fn process_image_path(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<String> {
     use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
-    use windows_sys::Win32::System::Threading::{
-        PROCESS_NAME_WIN32, QueryFullProcessImageNameW,
-    };
+    use windows_sys::Win32::System::Threading::{QueryFullProcessImageNameW, PROCESS_NAME_WIN32};
     // The NULL-buffer size query is unreliable (observed to fail with
     // ERROR_INVALID_PARAMETER), so probe with a preallocated buffer and
     // double it while the path does not fit.
@@ -378,9 +379,9 @@ fn create_dir_junction(path: &Path, target: &Path) -> std::io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     };
-    use windows_sys::Win32::System::IO::DeviceIoControl;
     use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
     use windows_sys::Win32::System::SystemServices::IO_REPARSE_TAG_MOUNT_POINT;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
 
     std::fs::create_dir_all(path)?;
     let file = std::fs::OpenOptions::new()
@@ -408,7 +409,10 @@ fn create_dir_junction(path: &Path, target: &Path) -> std::io::Result<()> {
         .encode_utf16()
         .flat_map(|u| u.to_le_bytes())
         .collect();
-    let rel: Vec<u8> = target.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+    let rel: Vec<u8> = target
+        .encode_utf16()
+        .flat_map(|u| u.to_le_bytes())
+        .collect();
     let data_len = 8usize + subst.len() + null.len() + rel.len() + null.len();
     let mut data: Vec<u8> = Vec::with_capacity(8 + data_len);
     data.extend_from_slice(&IO_REPARSE_TAG_MOUNT_POINT.to_ne_bytes());
@@ -563,14 +567,9 @@ pub fn seed_claude_home(home: &Path, workspace: Option<&Path>) -> Result<()> {
                 .entry("projects")
                 .or_insert_with(|| serde_json::json!({}));
             if let Some(projects) = projects.as_object_mut() {
-                let entry = projects
-                    .entry(key)
-                    .or_insert_with(|| serde_json::json!({}));
+                let entry = projects.entry(key).or_insert_with(|| serde_json::json!({}));
                 if let Some(entry) = entry.as_object_mut() {
-                    entry.insert(
-                        "hasTrustDialogAccepted".into(),
-                        serde_json::json!(true),
-                    );
+                    entry.insert("hasTrustDialogAccepted".into(), serde_json::json!(true));
                     entry
                         .entry("projectOnboardingSeenCount")
                         .or_insert_with(|| serde_json::json!(1));
@@ -830,16 +829,12 @@ mod tests {
         fs::create_dir_all(&home).unwrap();
         seed_claude_home(&home, Some(Path::new(r"C:\Users\dev\my-proj"))).unwrap();
 
-        let settings: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(home.join("settings.json")).unwrap(),
-        )
-        .unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(home.join("settings.json")).unwrap()).unwrap();
         assert_eq!(settings["theme"], "dark");
 
-        let state: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(home.join(".claude.json")).unwrap(),
-        )
-        .unwrap();
+        let state: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
         assert_eq!(state["hasCompletedOnboarding"], true);
         assert_eq!(
             state["projects"]["C:/Users/dev/my-proj"]["hasTrustDialogAccepted"],
@@ -847,10 +842,8 @@ mod tests {
         );
         // A re-seed (next launch) must be idempotent, not additive.
         seed_claude_home(&home, None).unwrap();
-        let state: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(home.join(".claude.json")).unwrap(),
-        )
-        .unwrap();
+        let state: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
         assert_eq!(state["hasCompletedOnboarding"], true);
         assert_eq!(
             state["projects"]["C:/Users/dev/my-proj"]["hasTrustDialogAccepted"],
@@ -879,10 +872,8 @@ mod tests {
 
         seed_claude_home(&home, Some(Path::new("/home/dev/new-ws/"))).unwrap();
 
-        let state: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(home.join(".claude.json")).unwrap(),
-        )
-        .unwrap();
+        let state: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
         assert_eq!(state["userID"], "keep-me");
         assert_eq!(state["hasCompletedOnboarding"], true);
         // New workspace trusted…
@@ -896,10 +887,8 @@ mod tests {
             3
         );
         // User settings untouched.
-        let settings: serde_json::Value = serde_json::from_str(
-            &fs::read_to_string(home.join("settings.json")).unwrap(),
-        )
-        .unwrap();
+        let settings: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(home.join("settings.json")).unwrap()).unwrap();
         assert_eq!(settings["theme"], "light");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -916,7 +905,10 @@ mod tests {
         fs::write(home.join(".claude.json"), "{not json").unwrap();
         seed_claude_home(&home, None).unwrap();
         // The corrupt file is left for Claude Code's own recovery path.
-        assert_eq!(fs::read_to_string(home.join(".claude.json")).unwrap(), "{not json");
+        assert_eq!(
+            fs::read_to_string(home.join(".claude.json")).unwrap(),
+            "{not json"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1075,7 +1067,10 @@ mod tests {
         assert_eq!(rt.dir.file_name().unwrap().to_str().unwrap(), "5c6479a1");
         assert!(rt.dir.starts_with(store.runtime_dir()));
         // History survived the rename: resume still finds the rollout.
-        assert!(rt.home.join("sessions/2026/09/10/rollout-old.jsonl").exists());
+        assert!(rt
+            .home
+            .join("sessions/2026/09/10/rollout-old.jsonl")
+            .exists());
         assert!(!store.root.join("runtime").exists(), "legacy root migrated");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1098,9 +1093,7 @@ mod tests {
 
         let deleted = cleanup(&store);
         assert!(home.exists(), "compact profile home was pruned");
-        assert!(!deleted
-            .iter()
-            .any(|p| p == &home));
+        assert!(!deleted.iter().any(|p| p == &home));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1123,7 +1116,11 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         // The home is a subdir of `dir` so it can be renamed onto a sibling.
-        let home = daemon_home_with(&dir.join("home"), "0.166.0-x86_64-pc-windows-msvc", "daemon");
+        let home = daemon_home_with(
+            &dir.join("home"),
+            "0.166.0-x86_64-pc-windows-msvc",
+            "daemon",
+        );
         repair_codex_daemon_link(&home);
         let cur = home.join(".codex/packages/app-server-daemon/current");
         assert!(
@@ -1160,7 +1157,11 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         // The home is a subdir of `dir` so it can be renamed onto a sibling.
-        let home = daemon_home_with(&dir.join("home"), "0.166.0-x86_64-pc-windows-msvc", "daemon");
+        let home = daemon_home_with(
+            &dir.join("home"),
+            "0.166.0-x86_64-pc-windows-msvc",
+            "daemon",
+        );
         let cur = home.join(".codex/packages/app-server-daemon/current");
         // A dangling link: what an absolute junction looks like after the
         // home moved. (Directory symlinks need no privileges on Unix, so
@@ -1198,13 +1199,15 @@ mod tests {
         let _ = daemon_home_with(&dir, "0.167.1-x86_64-pc-windows-msvc", "new");
         // The auto-updater last installed 0.166.0 — the link must point
         // there, not at the lexicographically newest release.
-        fs::write(pkg.join("auto-update-version"), "0.166.0-x86_64-pc-windows-msvc")
-            .unwrap();
-        repair_codex_daemon_link(&dir);
-        let body = fs::read_to_string(
-            dir.join(".codex/packages/app-server-daemon/current/bin/codex.exe"),
+        fs::write(
+            pkg.join("auto-update-version"),
+            "0.166.0-x86_64-pc-windows-msvc",
         )
         .unwrap();
+        repair_codex_daemon_link(&dir);
+        let body =
+            fs::read_to_string(dir.join(".codex/packages/app-server-daemon/current/bin/codex.exe"))
+                .unwrap();
         assert_eq!(body, "old");
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1212,7 +1215,11 @@ mod tests {
     /// Set a file's mtime (a read-write handle on a regular file is enough
     /// on all three CI platforms).
     fn touch(path: &std::path::Path, time: SystemTime) {
-        let f = std::fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
         f.set_modified(time).unwrap();
     }
 
@@ -1338,7 +1345,10 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(gone, "the process named in daemon.pid must have been stopped");
+        assert!(
+            gone,
+            "the process named in daemon.pid must have been stopped"
+        );
         // A second pass over the now-dead pid must be a quiet no-op, and
         // the pid file is left for the next daemon to overwrite.
         restart_codex_app_server_daemon(&home);
@@ -1355,7 +1365,9 @@ mod tests {
         ));
         fs::create_dir_all(dir.join(".codex")).unwrap();
         repair_codex_daemon_link(&dir);
-        assert!(!dir.join(".codex/packages/app-server-daemon/current").exists());
+        assert!(!dir
+            .join(".codex/packages/app-server-daemon/current")
+            .exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

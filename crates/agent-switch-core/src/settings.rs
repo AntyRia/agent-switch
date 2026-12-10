@@ -73,8 +73,9 @@ impl Settings {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let text = toml::to_string_pretty(self)
-            .map_err(|e| crate::error::Error::Other(format!("failed to serialize settings: {e}")))?;
+        let text = toml::to_string_pretty(self).map_err(|e| {
+            crate::error::Error::Other(format!("failed to serialize settings: {e}"))
+        })?;
         let tmp = path.with_extension("toml.tmp");
         fs::write(&tmp, text)?;
         fs::rename(&tmp, &path)?;

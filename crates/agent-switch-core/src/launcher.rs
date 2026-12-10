@@ -824,9 +824,16 @@ mod tests {
         ));
         let store = ProfileStore { root: dir.clone() };
         let p = profile("codex", Some("sk-script-secret".into()), None, None);
-        let launch =
-            prepare_terminal_launch_impl(&store, &p, &Settings::default(), &dir, &[], "start", None)
-                .unwrap();
+        let launch = prepare_terminal_launch_impl(
+            &store,
+            &p,
+            &Settings::default(),
+            &dir,
+            &[],
+            "start",
+            None,
+        )
+        .unwrap();
         let content = std::fs::read_to_string(&launch.script_path).unwrap();
         assert!(!content.contains("sk-script-secret"));
         // The key is still available in-process for terminal injection.
@@ -851,9 +858,16 @@ mod tests {
         ));
         let store = ProfileStore { root: dir.clone() };
         let p = profile("codex", Some("sk-bom".into()), None, None);
-        let launch =
-            prepare_terminal_launch_impl(&store, &p, &Settings::default(), &dir, &[], "start", None)
-                .unwrap();
+        let launch = prepare_terminal_launch_impl(
+            &store,
+            &p,
+            &Settings::default(),
+            &dir,
+            &[],
+            "start",
+            None,
+        )
+        .unwrap();
         let bytes = std::fs::read(&launch.script_path).unwrap();
         assert!(
             bytes.starts_with(b"\xef\xbb\xbf"),
@@ -876,9 +890,16 @@ mod tests {
             None,
             Some("auth_token".into()),
         );
-        let launch =
-            prepare_terminal_launch_impl(&store, &p, &Settings::default(), &dir, &[], "start", None)
-                .unwrap();
+        let launch = prepare_terminal_launch_impl(
+            &store,
+            &p,
+            &Settings::default(),
+            &dir,
+            &[],
+            "start",
+            None,
+        )
+        .unwrap();
         let content = std::fs::read_to_string(&launch.script_path).unwrap();
         // Non-secret runtime env is written to the script (both ps1 and sh
         // spell the variable names the same way).
@@ -951,7 +972,12 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         let store = ProfileStore { root: dir.clone() };
-        let p = profile("claude", Some("sk-same".into()), None, Some("auth_token".into()));
+        let p = profile(
+            "claude",
+            Some("sk-same".into()),
+            None,
+            Some("auth_token".into()),
+        );
         // The override is the profile's own current home (the common case:
         // a session listed from the active root) — the normal path applies.
         let current = store.runtime_dir().join("t"); // profile id "t"
@@ -980,7 +1006,12 @@ mod tests {
             uuid::Uuid::new_v4()
         ));
         let store = ProfileStore { root: dir.clone() };
-        let p = profile("claude", Some("sk-gone".into()), None, Some("auth_token".into()));
+        let p = profile(
+            "claude",
+            Some("sk-gone".into()),
+            None,
+            Some("auth_token".into()),
+        );
         // The listed home migrated away since the session was read: the
         // transcript now lives in the current home, so launch there.
         let gone = store.runtime_dir().join("moved-away");
@@ -1103,9 +1134,16 @@ mod tests {
         ));
         let store = ProfileStore { root: dir.clone() };
         let p = profile("claude", Some("sk-force".into()), None, None);
-        let launch =
-            prepare_terminal_launch_impl(&store, &p, &Settings::default(), &dir, &[], "start", None)
-                .unwrap();
+        let launch = prepare_terminal_launch_impl(
+            &store,
+            &p,
+            &Settings::default(),
+            &dir,
+            &[],
+            "start",
+            None,
+        )
+        .unwrap();
         let content = std::fs::read_to_string(&launch.script_path).unwrap();
         assert!(content.contains("CLAUDE_CODE_FORCE_SESSION_PERSISTENCE"));
         assert!(content.contains("= '1'") || content.contains("='1'") || content.contains("=1"));
@@ -1126,9 +1164,16 @@ mod tests {
             None,
             Some("api_key".into()),
         );
-        let launch =
-            prepare_terminal_launch_impl(&store, &p, &Settings::default(), &dir, &[], "start", None)
-                .unwrap();
+        let launch = prepare_terminal_launch_impl(
+            &store,
+            &p,
+            &Settings::default(),
+            &dir,
+            &[],
+            "start",
+            None,
+        )
+        .unwrap();
         assert_eq!(
             launch.env,
             vec![("ANTHROPIC_API_KEY".to_string(), "sk-claude-2".to_string())]
@@ -1169,7 +1214,8 @@ mod tests {
         s.proxy_host = "127.0.0.1".into();
         s.proxy_port = 7897;
         let p = profile("codex", Some("sk-settings-secret".into()), None, None);
-        let launch = prepare_terminal_launch_impl(&store, &p, &s, &dir, &[], "start", None).unwrap();
+        let launch =
+            prepare_terminal_launch_impl(&store, &p, &s, &dir, &[], "start", None).unwrap();
         let content = std::fs::read_to_string(&launch.script_path).unwrap();
         // The bypass flag is baked into the generated script...
         assert!(content.contains("--dangerously-bypass-approvals-and-sandbox"));
@@ -1182,9 +1228,16 @@ mod tests {
         assert!(!content.contains("sk-settings-secret"));
         assert!(!content.contains("HTTP_PROXY"));
         // Default settings: no flag, no proxy.
-        let launch =
-            prepare_terminal_launch_impl(&store, &p, &Settings::default(), &dir, &[], "start2", None)
-                .unwrap();
+        let launch = prepare_terminal_launch_impl(
+            &store,
+            &p,
+            &Settings::default(),
+            &dir,
+            &[],
+            "start2",
+            None,
+        )
+        .unwrap();
         let content = std::fs::read_to_string(&launch.script_path).unwrap();
         assert!(!content.contains("--dangerously"));
         assert_eq!(launch.env.len(), 1);
@@ -1211,7 +1264,8 @@ mod tests {
         let flag = "--dangerously-bypass-approvals-and-sandbox".to_string();
         let p = profile("codex", Some("sk-dup".into()), None, None);
         let launch =
-            prepare_terminal_launch_impl(&store, &p, &s, &dir, &[flag.clone()], "start", None).unwrap();
+            prepare_terminal_launch_impl(&store, &p, &s, &dir, &[flag.clone()], "start", None)
+                .unwrap();
         let content = std::fs::read_to_string(&launch.script_path).unwrap();
         assert_eq!(
             content.matches(&flag).count(),
@@ -1219,14 +1273,16 @@ mod tests {
             "flag duplicated in script:\n{content}"
         );
         // No caller args → the launcher adds it, still exactly once.
-        let launch = prepare_terminal_launch_impl(&store, &p, &s, &dir, &[], "start2", None).unwrap();
+        let launch =
+            prepare_terminal_launch_impl(&store, &p, &s, &dir, &[], "start2", None).unwrap();
         let content = std::fs::read_to_string(&launch.script_path).unwrap();
         assert_eq!(content.matches(&flag).count(), 1);
         // claude flag, same rule.
         let p = profile("claude", Some("sk-dup2".into()), None, None);
         let cflag = "--dangerously-skip-permissions".to_string();
         let launch =
-            prepare_terminal_launch_impl(&store, &p, &s, &dir, &[cflag.clone()], "start3", None).unwrap();
+            prepare_terminal_launch_impl(&store, &p, &s, &dir, &[cflag.clone()], "start3", None)
+                .unwrap();
         let content = std::fs::read_to_string(&launch.script_path).unwrap();
         assert_eq!(content.matches(&cflag).count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1247,9 +1303,16 @@ mod tests {
         let store = ProfileStore { root: dir.clone() };
         let mut p = profile("claude", None, None, None);
         p.provider.provider_type = "official".into();
-        let launch =
-            prepare_terminal_launch_impl(&store, &p, &Settings::default(), &dir, &[], "start", None)
-                .unwrap();
+        let launch = prepare_terminal_launch_impl(
+            &store,
+            &p,
+            &Settings::default(),
+            &dir,
+            &[],
+            "start",
+            None,
+        )
+        .unwrap();
         let content = std::fs::read_to_string(&launch.script_path).unwrap();
         assert!(content.contains("CLAUDE_CONFIG_DIR"));
         assert!(!content.contains("ANTHROPIC_BASE_URL"));
@@ -1275,9 +1338,16 @@ mod tests {
             Some("auth_token".into()),
         );
         p.provider.provider_type = "official".into();
-        let launch =
-            prepare_terminal_launch_impl(&store, &p, &Settings::default(), &dir, &[], "start", None)
-                .unwrap();
+        let launch = prepare_terminal_launch_impl(
+            &store,
+            &p,
+            &Settings::default(),
+            &dir,
+            &[],
+            "start",
+            None,
+        )
+        .unwrap();
         assert_eq!(
             launch.env,
             vec![("ANTHROPIC_API_KEY".to_string(), "sk-official".to_string())]
@@ -1287,9 +1357,16 @@ mod tests {
         // codex official + key → OPENAI_API_KEY.
         let mut pc = profile("codex", Some("sk-official".into()), None, None);
         pc.provider.provider_type = "official".into();
-        let launch =
-            prepare_terminal_launch_impl(&store, &pc, &Settings::default(), &dir, &[], "start2", None)
-                .unwrap();
+        let launch = prepare_terminal_launch_impl(
+            &store,
+            &pc,
+            &Settings::default(),
+            &dir,
+            &[],
+            "start2",
+            None,
+        )
+        .unwrap();
         assert_eq!(
             launch.env,
             vec![("OPENAI_API_KEY".to_string(), "sk-official".to_string())]

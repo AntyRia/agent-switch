@@ -202,8 +202,7 @@ pub fn export_csv(store: &ProfileStore, path: &Path) -> Result<CsvExport> {
             .unwrap_or("")
             .to_string();
         for (index, turn) in usage.per_turn.iter().enumerate() {
-            let total =
-                turn.input_tokens + turn.cache_creation_tokens + turn.cache_read_tokens;
+            let total = turn.input_tokens + turn.cache_creation_tokens + turn.cache_read_tokens;
             let rate = if total > 0 {
                 turn.cache_read_tokens as f64 / total as f64
             } else {
@@ -287,7 +286,9 @@ fn scan_claude(path: &Path, max_turns: Option<usize>) -> Option<SessionUsage> {
         if !line.contains("\"usage\"") {
             continue;
         }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
         if v.get("type").and_then(Value::as_str) != Some("assistant") {
             continue;
         }
@@ -297,7 +298,9 @@ fn scan_claude(path: &Path, max_turns: Option<usize>) -> Option<SessionUsage> {
                 session_id_seen = true;
             }
         }
-        let Some(msg) = v.get("message") else { continue };
+        let Some(msg) = v.get("message") else {
+            continue;
+        };
         let Some(u) = msg.get("usage").filter(|u| u.is_object()) else {
             continue;
         };
@@ -423,7 +426,9 @@ fn scan_codex(path: &Path, max_turns: Option<usize>) -> Option<SessionUsage> {
         {
             continue;
         }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
         let ty = v.get("type").and_then(Value::as_str).unwrap_or("");
         if ty == "session_meta" {
             if let Some(id) = v.pointer("/payload/id").and_then(Value::as_str) {
@@ -744,7 +749,11 @@ pub fn fetch_server_cache(base_url: &str, api_key: Option<&str>) -> ServerCacheS
                     .unwrap_or_default()
                     .as_secs_f64();
                 let uptime = now - start_time;
-                if uptime > 1.0 { Some(uptime) } else { None }
+                if uptime > 1.0 {
+                    Some(uptime)
+                } else {
+                    None
+                }
             } else {
                 None
             };

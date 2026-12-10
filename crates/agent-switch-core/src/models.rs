@@ -176,9 +176,11 @@ pub fn merge_model_list(
             merged.push(m.clone());
         }
     }
-    let in_current: std::collections::HashSet<&str> =
-        current.iter().map(|s| s.as_str()).collect();
-    let added = merged.iter().filter(|m| !in_current.contains(m.as_str())).count();
+    let in_current: std::collections::HashSet<&str> = current.iter().map(|s| s.as_str()).collect();
+    let added = merged
+        .iter()
+        .filter(|m| !in_current.contains(m.as_str()))
+        .count();
     let removed = current
         .iter()
         .filter(|c| c.trim() != default && !in_merged.contains(c.as_str()))
@@ -241,7 +243,9 @@ pub fn sync_profile_models(
     ));
     Ok((
         updated,
-        Some(format!("model list synced: {added} added, {removed} removed")),
+        Some(format!(
+            "model list synced: {added} added, {removed} removed"
+        )),
     ))
 }
 
@@ -278,9 +282,7 @@ fn parse_model_list(body: &str) -> (Vec<String>, Option<u32>) {
             }
         }
         let id = match item {
-            serde_json::Value::String(s) if !s.trim().is_empty() => {
-                Some(s.trim().to_string())
-            }
+            serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
             obj => obj
                 .get("id")
                 .or_else(|| obj.get("name"))
@@ -318,7 +320,8 @@ mod tests {
 
     #[test]
     fn parses_openai_shape_and_dedupes() {
-        let body = r#"{"object":"list","data":[{"id":"gpt-5.6"},{"id":"gpt-5.6-sol"},{"id":"gpt-5.6"}]}"#;
+        let body =
+            r#"{"object":"list","data":[{"id":"gpt-5.6"},{"id":"gpt-5.6-sol"},{"id":"gpt-5.6"}]}"#;
         assert_eq!(parse_model_ids(body), vec!["gpt-5.6", "gpt-5.6-sol"]);
     }
 
@@ -377,8 +380,11 @@ mod tests {
         assert_eq!(added, 1);
         assert_eq!(removed, 0);
         // Already in sync: a re-fetch adds nothing.
-        let (merged, added, removed) =
-            merge_model_list(&s(&["gpt-5.6"]), &s(&["codex-auto-latest", "gpt-5.6"]), "gpt-5.6");
+        let (merged, added, removed) = merge_model_list(
+            &s(&["gpt-5.6"]),
+            &s(&["codex-auto-latest", "gpt-5.6"]),
+            "gpt-5.6",
+        );
         assert_eq!(merged, s(&["gpt-5.6"]));
         assert_eq!(added, 0);
         assert_eq!(removed, 0);
@@ -386,15 +392,13 @@ mod tests {
 
     #[test]
     fn merge_no_change_is_a_noop() {
-        let (merged, added, removed) =
-            merge_model_list(&s(&["d", "x"]), &s(&["x", "y"]), "d");
+        let (merged, added, removed) = merge_model_list(&s(&["d", "x"]), &s(&["x", "y"]), "d");
         // "y" is new, so this is not a noop after all — verify the
         // pure-noop case below instead.
         assert_eq!(merged, s(&["d", "x", "y"]));
         assert_eq!(added, 1);
         assert_eq!(removed, 0);
-        let (merged, added, removed) =
-            merge_model_list(&s(&["d", "x"]), &s(&["x", "d"]), "d");
+        let (merged, added, removed) = merge_model_list(&s(&["d", "x"]), &s(&["x", "d"]), "d");
         assert_eq!(merged, s(&["d", "x"]));
         assert_eq!(added, 0);
         assert_eq!(removed, 0);

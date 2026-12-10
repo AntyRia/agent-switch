@@ -611,9 +611,7 @@ trust_level = "trusted"
             .collect::<Vec<_>>();
         assert_eq!(
             levels,
-            vec![
-                "none", "low", "medium", "high", "xhigh", "max", "ultra"
-            ]
+            vec!["none", "low", "medium", "high", "xhigh", "max", "ultra"]
         );
     }
 

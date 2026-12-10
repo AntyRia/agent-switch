@@ -71,7 +71,9 @@ pub fn resolve_binary(name: &str) -> Option<PathBuf> {
     let found = which::which(name)
         .ok()
         .or_else(|| known_location_for(name))
-        .or_else(|| login_shell_dirs().and_then(|dirs| dirs.iter().find_map(|d| find_in_dir(d, name))));
+        .or_else(|| {
+            login_shell_dirs().and_then(|dirs| dirs.iter().find_map(|d| find_in_dir(d, name)))
+        });
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(mut cache) = cache.lock() {
         cache.insert(name.to_string(), (Instant::now(), found.clone()));
@@ -141,9 +143,17 @@ fn candidate_dirs() -> Vec<PathBuf> {
             ));
         }
         let asdf = home.join(".asdf");
-        dirs.extend(node_version_bins(&asdf.join("installs/nodejs"), "bin", None));
+        dirs.extend(node_version_bins(
+            &asdf.join("installs/nodejs"),
+            "bin",
+            None,
+        ));
         let mise = home.join(".local/share/mise");
-        dirs.extend(node_version_bins(&mise.join("installs/nodejs"), "bin", None));
+        dirs.extend(node_version_bins(
+            &mise.join("installs/nodejs"),
+            "bin",
+            None,
+        ));
     }
     #[cfg(target_os = "macos")]
     {
@@ -227,7 +237,14 @@ fn fnm_roots(home: &Path) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
         let base = PathBuf::from(xdg);
-        roots.push(if base.is_absolute() { base } else { home.join(base) }.join("fnm"));
+        roots.push(
+            if base.is_absolute() {
+                base
+            } else {
+                home.join(base)
+            }
+            .join("fnm"),
+        );
     }
     roots.push(home.join(".local/share/fnm"));
     roots.push(home.join(".fnm"));
@@ -242,9 +259,17 @@ fn fnm_roots(home: &Path) -> Vec<PathBuf> {
 /// ordered: the version named by the `default` alias file first (exact
 /// match, then prefix — nvm aliases are "20", "v20.11.0" or "lts/…" and
 /// only the first two are resolvable here), the rest newest-first.
-fn node_version_bins(versions_dir: &Path, bin_rel: &str, alias_file: Option<&Path>) -> Vec<PathBuf> {
+fn node_version_bins(
+    versions_dir: &Path,
+    bin_rel: &str,
+    alias_file: Option<&Path>,
+) -> Vec<PathBuf> {
     let entries = match std::fs::read_dir(versions_dir) {
-        Ok(e) => e.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>(),
+        Ok(e) => e
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect::<Vec<_>>(),
         Err(_) => return Vec::new(),
     };
     if entries.is_empty() {
@@ -265,7 +290,8 @@ fn node_version_bins(versions_dir: &Path, bin_rel: &str, alias_file: Option<&Pat
         let (na, nb) = (name_of(a), name_of(b));
         let ra = alias_rank(&na, alias.as_deref());
         let rb = alias_rank(&nb, alias.as_deref());
-        ra.cmp(&rb).then_with(|| version_key(&nb).cmp(&version_key(&na)))
+        ra.cmp(&rb)
+            .then_with(|| version_key(&nb).cmp(&version_key(&na)))
     });
     versions
         .into_iter()
@@ -327,10 +353,7 @@ fn login_shell_dirs() -> Option<Vec<PathBuf>> {
 
 #[cfg(unix)]
 fn probe_login_shell_path() -> Option<Vec<PathBuf>> {
-    let shell = std::env::var("SHELL")
-        .ok()?
-        .trim()
-        .to_string();
+    let shell = std::env::var("SHELL").ok()?.trim().to_string();
     if shell.is_empty() {
         return None;
     }
@@ -459,7 +482,10 @@ mod tests {
         let versions = root.join("versions/node");
         // No alias file: newest first.
         let bins = node_version_bins(&versions, "bin", None);
-        let names: Vec<String> = bins.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let names: Vec<String> = bins
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
         assert!(names[0].contains("v20.11.0"), "{names:?}");
         assert!(names[1].contains("v20.5.0"), "{names:?}");
         // Exact alias match wins over newer versions.
@@ -510,7 +536,11 @@ mod tests {
         fs::write(&fake, "#!/bin/sh\n").unwrap();
         make_executable(&fake);
         let script = root.join("shell.sh");
-        fs::write(&script, format!("#!/bin/sh\nprintf '%s' '{0}'\n", bin_dir.display())).unwrap();
+        fs::write(
+            &script,
+            format!("#!/bin/sh\nprintf '%s' '{0}'\n", bin_dir.display()),
+        )
+        .unwrap();
         make_executable(&script);
 
         std::env::set_var("SHELL", &script);

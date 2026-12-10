@@ -84,7 +84,9 @@ pub fn stop_pool_sessions(store: &ProfileStore, homes: &[PathBuf]) -> Vec<Stoppe
                 if claimed.is_some() {
                     claimed
                 } else if crate::session_process::is_terminal_host(&process.name) {
-                    open.iter().find(|id| command.contains(id.as_str())).cloned()
+                    open.iter()
+                        .find(|id| command.contains(id.as_str()))
+                        .cloned()
                 } else {
                     None
                 }
@@ -102,15 +104,17 @@ pub fn stop_pool_sessions(store: &ProfileStore, homes: &[PathBuf]) -> Vec<Stoppe
         for (pid, (id, name)) in pending {
             if crate::session_process::kill_process(pid) {
                 killed.insert(pid);
-                let entry = by_session.entry(id.clone()).or_insert_with(|| StoppedSession {
-                    session_id: id.clone(),
-                    activity: if id.is_empty() {
-                        "daemon".into()
-                    } else {
-                        activities.get(&id).label().into()
-                    },
-                    processes: Vec::new(),
-                });
+                let entry = by_session
+                    .entry(id.clone())
+                    .or_insert_with(|| StoppedSession {
+                        session_id: id.clone(),
+                        activity: if id.is_empty() {
+                            "daemon".into()
+                        } else {
+                            activities.get(&id).label().into()
+                        },
+                        processes: Vec::new(),
+                    });
                 entry.processes.push(StoppedProcess { pid, name });
             }
         }
@@ -135,10 +139,7 @@ pub fn migrate_pool_homes(
         let known = roots.iter().any(|r| {
             r == root
                 || Some(r) == canonical.as_ref()
-                || std::fs::canonicalize(r)
-                    .ok()
-                    .as_ref()
-                    == canonical.as_ref()
+                || std::fs::canonicalize(r).ok().as_ref() == canonical.as_ref()
         });
         if !known && root.is_dir() {
             roots.push(root.clone());
@@ -247,7 +248,11 @@ fn copy_tree(from: &Path, dest: &Path) -> Result<()> {
         Ok(())
     } else {
         let dst = if dest.exists() {
-            let base = from.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let base = from
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
             let mut i = 1u32;
             let mut p = dest.with_file_name(format!("{base}.legacy{i}"));
             while p.exists() {
@@ -279,7 +284,9 @@ fn copy_tree(from: &Path, dest: &Path) -> Result<()> {
 /// Lowercase, slashes unified, no trailing slash — for comparing paths
 /// that may appear with different separators in a command line.
 fn normalized_marker(s: &str) -> String {
-    s.replace('\\', "/").trim_end_matches('/').to_ascii_lowercase()
+    s.replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -312,7 +319,10 @@ mod tests {
         let result = migrate_pool_homes(&store, &to, &[]).unwrap();
         assert!(to.join("a/.codex/config.toml").exists());
         assert!(to.join("b/file").exists());
-        assert_eq!(std::fs::read_to_string(to.join("b/other")).unwrap(), "other");
+        assert_eq!(
+            std::fs::read_to_string(to.join("b/other")).unwrap(),
+            "other"
+        );
         assert!(to.join("b/other.legacy1").exists());
         assert!(!rt.join("a").exists());
         assert!(!rt.join("b").exists());

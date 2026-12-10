@@ -90,7 +90,12 @@ pub(crate) fn with_retry<T>(
 /// Proxy from the environment only (see [`proxy_for`] for the full order).
 fn env_proxy() -> Option<String> {
     const VARS: &[&str] = &[
-        "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
     ];
     for var in VARS {
         if let Ok(v) = std::env::var(var) {
@@ -150,10 +155,7 @@ fn proxy_agent(proxy: Option<String>) -> ureq::Agent {
 }
 
 /// Give `builder` the proxy from `proxy` (when valid), or leave it direct.
-fn attach_proxy(
-    builder: ureq::AgentBuilder,
-    proxy: Option<String>,
-) -> ureq::AgentBuilder {
+fn attach_proxy(builder: ureq::AgentBuilder, proxy: Option<String>) -> ureq::AgentBuilder {
     let Some(proxy) = proxy else {
         return builder;
     };
@@ -216,7 +218,10 @@ fn tls_config_with_ca(
 fn url_host(url: &str) -> Option<String> {
     let after_scheme = url.split_once("://")?.1;
     let authority = after_scheme.split(['/', '?', '#']).next()?;
-    let hostport = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let hostport = authority
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(authority);
     let colons = hostport.matches(':').count();
     let host = if hostport.starts_with('[') {
         hostport.split(']').next().unwrap_or("")
@@ -277,8 +282,14 @@ mod tests {
             url_host("https://r.example.com/v1/models"),
             Some("r.example.com".into())
         );
-        assert_eq!(url_host("https://r.example.com:8443/x"), Some("r.example.com".into()));
-        assert_eq!(url_host("http://user:pass@R.Example.com/"), Some("r.example.com".into()));
+        assert_eq!(
+            url_host("https://r.example.com:8443/x"),
+            Some("r.example.com".into())
+        );
+        assert_eq!(
+            url_host("http://user:pass@R.Example.com/"),
+            Some("r.example.com".into())
+        );
         assert_eq!(url_host("http://[::1]:9000/"), Some("::1".into()));
         assert_eq!(url_host("https://::1:9000/x"), Some("::1".into()));
         assert_eq!(url_host("https://::1/"), Some("::1".into()));
@@ -391,7 +402,10 @@ mod tests {
             url_host("http://127.0.0.1:8080/a/b?c=1").as_deref(),
             Some("127.0.0.1")
         );
-        assert_eq!(url_host("https://user:pass@example.com/").as_deref(), Some("example.com"));
+        assert_eq!(
+            url_host("https://user:pass@example.com/").as_deref(),
+            Some("example.com")
+        );
     }
 
     #[test]

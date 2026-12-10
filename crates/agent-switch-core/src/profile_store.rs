@@ -184,8 +184,9 @@ impl ProfileStore {
                         }
                     }
                 }
-                let empty =
-                    fs::read_dir(&legacy).map(|mut d| d.next().is_none()).unwrap_or(false);
+                let empty = fs::read_dir(&legacy)
+                    .map(|mut d| d.next().is_none())
+                    .unwrap_or(false);
                 if empty {
                     let _ = fs::remove_dir(&legacy);
                 }
@@ -237,8 +238,7 @@ impl ProfileStore {
                 Self::merge_dir(&src, &dst)?;
             } else {
                 let mut i = 1u32;
-                let mut renamed =
-                    into.join(format!("{}.legacy{}", name.to_string_lossy(), i));
+                let mut renamed = into.join(format!("{}.legacy{}", name.to_string_lossy(), i));
                 while renamed.exists() {
                     i += 1;
                     renamed = into.join(format!("{}.legacy{}", name.to_string_lossy(), i));
@@ -587,9 +587,15 @@ mod tests {
         let _held_file = std::fs::File::open(&held).unwrap(); // no share-delete
 
         store.ensure_runtime_root().unwrap();
-        assert!(store.runtime_dir().join("free").is_dir(), "unlocked entry migrates");
+        assert!(
+            store.runtime_dir().join("free").is_dir(),
+            "unlocked entry migrates"
+        );
         assert!(locked.exists(), "locked entry stays for a later attempt");
-        assert!(dir.join("runtime").exists(), "legacy root kept while entries remain");
+        assert!(
+            dir.join("runtime").exists(),
+            "legacy root kept while entries remain"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
