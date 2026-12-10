@@ -610,19 +610,23 @@ mod tests {
                 .to_string(),
         )
         .unwrap();
-        // claude.exe (pid 4242) claims "stale"; its shell (pid 8) is gone.
+        // claude.exe claims "stale"; its shell died with the window. The
+        // pids sit above every platform's pid space: a low pid could name a
+        // live process (the test harness itself in a small container), and
+        // the kill would then terminate something that must survive.
+        let (owner, dead_shell) = (4_294_967_280u32, 4_294_967_279);
         let snap = Snapshot {
             complete: true,
             processes: vec![proc(
-                4242,
+                owner,
                 "claude.exe",
-                Some(8),
+                Some(dead_shell),
                 Some("100"),
                 Some("claude --resume stale"),
             )],
         };
         let report = stop_stale_owner_with(&store, "stale", &snap).expect("proceed");
-        assert!(report.killed.iter().any(|(pid, _)| *pid == 4242));
+        assert!(report.killed.iter().any(|(pid, _)| *pid == owner));
         assert!(report.lock_pruned);
         assert!(!open_lock_path(&store, "stale").exists());
         let _ = std::fs::remove_dir_all(store.root);
