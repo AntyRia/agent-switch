@@ -5,6 +5,63 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.21] - 2026-12-10
+
+### Added
+
+- **`ags` — a short alias for the CLI.** Every `agent-switch` command can
+  now be typed `ags`: the CLI package ships a second binary built from the
+  same source, and help / `--version` / the quick-start guide / every hint
+  message print the name you actually invoked (`ags update`, not
+  `agent-switch update`). The installers put both on PATH, the release ZIPs
+  carry both, and the self-update replaces both.
+- **The update notice names your command and never stalls a launch.** It is
+  served from the local check cache (refreshed by a background thread for
+  the NEXT launch — only the very first launch, with no cache at all, pays
+  the synchronous check) and ends with the update command in the invoked
+  name — `ags update` when you are on the alias.
+- **The update download shows a progress bar.** A TTY-gated, 150 ms
+  throttled bar (`[########----------]  50%  2.1 / 4.2 MiB`) replaces the
+  raw byte counter; piped output keeps one plain line per 10%, and a failed
+  download no longer glues its error onto the half-drawn progress line.
+
+### Changed
+
+- **Reopening a session whose window died takes it over instead of
+  dead-looping.** A VS Code window closed mid-session used to leave its CLI
+  running with a dead shell above it: the session stayed "open" forever and
+  every resume failed with `session already open`. The resume path now
+  walks the owner's process ancestry (pid → parent, with a pid-recycling
+  guard), stops the orphaned agent — and the agent-switch launcher in its
+  chain — prunes a launch lock whose launcher died, and reopens the
+  conversation, with a one-line note when something had to be stopped. Only
+  a session genuinely hosted by a live terminal still reports "already
+  open"; the same takeover applies to deleting a session.
+- **`test` leads with the context.** Profile / endpoint / model print
+  before the verdict, and the verdict line carries the check's detail (the
+  connected URL, or "nothing to test" for a keyless official login) instead
+  of a bare "✓ Success".
+- **The `run` banner prints before the slow phase.** Profile / CLI / base
+  URL / model no longer wait behind the model sync and the CLI health
+  probe, and the health probe is memoized per engine — `run` no longer
+  spawns `--version` twice per launch.
+- **Prompts and tables speak the user's language.** `remove` confirms with
+  the profile name (`Delete "GPT Relay" (5c6479a1…)? [y/N]`), `sessions`
+  gained a NAME column (the PROFILE column keeps the resume-handle id),
+  long cells are capped, `show` hides `codex.provider_name` for claude
+  profiles, and `add` re-asks after an invalid answer instead of discarding
+  the whole run.
+- **Errors print the full anyhow chain** (`error: outer: cause`) — the
+  terminal and the log file agree on what failed.
+- **`sessions` ages past ~60 days switch to a date** instead of an
+  ever-growing `200 d ago`.
+
+### Fixed
+
+- The no-argument guide claimed the workspace goes after `--`; it is a
+  positional argument (`run <profile> [workspace] [-- <extra CLI args>]`),
+  and the guide now says so.
+
 ## [0.4.20] - 2026-12-02
 
 ### Added
