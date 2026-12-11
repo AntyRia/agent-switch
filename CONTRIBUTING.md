@@ -50,17 +50,27 @@ Rules of thumb:
   pass with no network access and must never touch the real config root
   (tests set `AGENT_SWITCH_HOME` to a temp dir).
 
-## Releasing macOS packages
+## Releasing
 
 Keep the version in the Rust manifests, desktop manifests and changelog in
-sync, then push the corresponding `v<version>` tag. The macOS release workflow
-runs the tests, builds the Apple Silicon CLI and GUI, verifies the app signature
-and DMG, and publishes the two packages plus `SHA256SUMS.txt`. It then checks
-the public macOS installer and Windows package selection. Existing published
-releases are not overwritten; fixes require a new version.
+sync, then push the corresponding `v<version>` tag. The release workflow
+runs the test suite on each platform and then builds and publishes in one
+pass:
 
-The macOS app uses ad-hoc signing and is not notarized. Release assets contain
-only distributable packages and their checksums.
+- **CLI ZIPs** for Windows x64, macOS (Apple Silicon) and Linux x64 — each
+  carries both binaries (`agent-switch` and its short alias `ags`). Intel
+  Mac and Linux ARM64 have no prebuilt packages; build from source.
+- **GUI installers** — NSIS + MSI on Windows, DMG on macOS. The macOS app
+  uses ad-hoc signing and is not notarized.
+- a merged **`SHA256SUMS.txt`** over the whole asset set — the updater
+  verifies every package it downloads against it.
+- end-to-end smoke tests of the public installers (macOS + Windows).
+
+A re-tag of an existing version reuses its release: the platform jobs
+re-upload their assets with `--clobber`, and the checksums job runs even
+when a builder failed, so the sums file always describes what the release
+actually holds. Fixes normally warrant a new version; a re-tag replaces the
+same version's assets.
 
 ## Security invariants (do not break)
 
