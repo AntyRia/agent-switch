@@ -1379,11 +1379,6 @@ pub(crate) fn cmd_update(check_only: bool) -> Result<()> {
             let dir =
                 std::env::temp_dir().join(format!("agent-switch-update-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&dir)?;
-            let new_bin = dir.join(if cfg!(windows) {
-                "agent-switch.exe"
-            } else {
-                "agent-switch"
-            });
 
             // Download + verify, with ONE self-healing retry: a checksum
             // mismatch right after a forced check almost always means the
@@ -1457,32 +1452,18 @@ pub(crate) fn cmd_update(check_only: bool) -> Result<()> {
                 }
             }
 
-            update::extract_cli_binary(&zip_path, &new_bin).context("extracting the zip failed")?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&new_bin, std::fs::Permissions::from_mode(0o755))?;
-            }
-
+            // Both shims are the same program under different argv[0]s and
+            // the package carries both. install_pair gives each entry its
+            // OWN slot next to the running binary, so updating through the
+            // alias still refreshes the long name (v0.4.23 aimed the main
+            // entry at the alias file and died on the ".old" collision,
+            // leaving the long name one version behind).
             let current =
                 std::env::current_exe().context("cannot determine the current binary path")?;
-            update::replace_binary(&current, &new_bin).context("replacing the binary failed")?;
-
-            // The short-alias binary ships in the same package: install or
-            // refresh it next to this one, so an old single-binary install
-            // grows the alias on its next update. A release older than the
-            // alias carries no such file — whatever is there stays.
             let alias_current = current.with_file_name(update::cli_alias_name());
             let alias_existed = alias_current.exists();
-            let alias_new = dir.join(update::cli_alias_name());
-            let alias_updated = match update::extract_cli_alias(&zip_path, &alias_new)? {
-                true => {
-                    update::replace_binary(&alias_current, &alias_new)
-                        .context("replacing the alias binary failed")?;
-                    true
-                }
-                false => false,
-            };
+            let alias_updated = update::install_pair(&zip_path, &current)
+                .context("installing the binaries failed")?;
             let _ = std::fs::remove_dir_all(&dir);
 
             println!(

@@ -377,6 +377,49 @@ pub fn extract_cli_alias(zip_path: &Path, dest: &Path) -> Result<bool> {
     extract_named(zip_path, cli_alias_name(), dest)
 }
 
+/// The main CLI binary's file name for this platform.
+pub fn main_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "agent-switch.exe"
+    } else {
+        "agent-switch"
+    }
+}
+
+/// Install the CLI binaries from a release ZIP into the directory that
+/// holds `current`: the main slot always, the alias slot when the package
+/// carries one (a pre-alias release does not). Each entry goes to its OWN
+/// slot — the zip's main binary refreshes agent-switch(.exe), its alias
+/// binary refreshes ags(.exe) — so an update invoked through the alias
+/// still refreshes the long name, and neither entry can collide on the
+/// same ".old" rename (v0.4.23's `ags update` aimed the main entry at the
+/// alias file and died with "access denied", leaving the long name stale).
+/// The new bytes are staged as "<entry>.new" next to each slot, keeping the
+/// replacing rename in-directory. Returns whether the alias slot was
+/// installed (false = the package carries no alias).
+pub fn install_pair(zip_path: &Path, current: &Path) -> Result<bool> {
+    let dir = current
+        .parent()
+        .ok_or_else(|| Error::Other("the current binary has no directory".into()))?;
+    let install = |slot: &Path, entry: &str| -> Result<bool> {
+        let staged = dir.join(format!("{entry}.new"));
+        if !extract_named(zip_path, entry, &staged)? {
+            // The package carries no such entry — leave this slot alone.
+            return Ok(false);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
+        }
+        replace_binary(slot, &staged)?;
+        Ok(true)
+    };
+    install(&dir.join(main_binary_name()), main_binary_name())?;
+    let alias = cli_alias_name();
+    install(&dir.join(alias), alias)
+}
+
 /// Extract one named binary from a release ZIP (root or one folder deep);
 /// `Ok(false)` when the archive carries no such file.
 fn extract_named(zip_path: &Path, wanted: &str, dest: &Path) -> Result<bool> {
@@ -763,6 +806,70 @@ mod tests {
             sha256_file(&f).unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A two-entry package zip (stored, no compression dependency), or —
+    /// when `alias` is None — the main entry only (a pre-alias release).
+    fn pair_zip(dir: &Path, name: &str, main: &[u8], alias: Option<&[u8]>) -> PathBuf {
+        let zip_path = dir.join(name);
+        let file = fs::File::create(&zip_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file(main_binary_name().to_string(), opts)
+            .unwrap();
+        zip.write_all(main).unwrap();
+        if let Some(alias_bytes) = alias {
+            zip.start_file(cli_alias_name().to_string(), opts).unwrap();
+            zip.write_all(alias_bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        zip_path
+    }
+
+    #[test]
+    fn install_pair_fills_both_slots_from_either_entry_point() {
+        let dir = std::env::temp_dir().join(format!(
+            "as-install-pair-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let zip_path = pair_zip(&dir, "pair.zip", b"NEW-MAIN", Some(b"NEW-ALIAS"));
+
+        // Long-name install: current is the main slot.
+        let current = dir.join(main_binary_name());
+        fs::write(&current, b"OLD-MAIN").unwrap();
+        let alias = dir.join(cli_alias_name());
+        fs::write(&alias, b"OLD-ALIAS").unwrap();
+        assert!(install_pair(&zip_path, &current).unwrap());
+        assert_eq!(fs::read(&current).unwrap(), b"NEW-MAIN");
+        assert_eq!(fs::read(&alias).unwrap(), b"NEW-ALIAS");
+
+        // The alias path (v0.4.23's failure): current IS the alias slot —
+        // the main entry must still land on the long-named binary instead
+        // of colliding on the alias's ".old" rename.
+        let dir2 = dir.join("via-alias");
+        fs::create_dir_all(&dir2).unwrap();
+        let alias2 = dir2.join(cli_alias_name());
+        fs::write(&alias2, b"OLD-ALIAS").unwrap();
+        let main2 = dir2.join(main_binary_name());
+        fs::write(&main2, b"OLD-MAIN").unwrap();
+        assert!(install_pair(&zip_path, &alias2).unwrap());
+        assert_eq!(fs::read(&alias2).unwrap(), b"NEW-ALIAS");
+        assert_eq!(fs::read(&main2).unwrap(), b"NEW-MAIN");
+
+        // A pre-alias package carries no ags entry: the main slot still
+        // updates and the alias reports as not installed.
+        let zip_no_alias = pair_zip(&dir, "noalias.zip", b"MAIN-ONLY", None);
+        let dir3 = dir.join("noalias");
+        fs::create_dir_all(&dir3).unwrap();
+        let current3 = dir3.join(main_binary_name());
+        fs::write(&current3, b"OLD-MAIN").unwrap();
+        assert!(!install_pair(&zip_no_alias, &current3).unwrap());
+        assert_eq!(fs::read(&current3).unwrap(), b"MAIN-ONLY");
+
         let _ = fs::remove_dir_all(&dir);
     }
 
