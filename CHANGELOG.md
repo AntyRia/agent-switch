@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.23] - 2026-12-11
+
+### Fixed
+
+- **An update no longer dies on a checksum mismatch it can recover
+  from.** When a release's assets get replaced (a re-run re-uploads
+  them) between the version check and the download, the package no
+  longer matches the release's SHA256SUMS.txt and the update used to
+  fail outright. The GUI update and the CLI `update` now re-check the
+  release once and retry the download — landing on the newer package
+  when the release moved on in the meantime.
+- **The release pipeline can no longer leave stale checksums behind.**
+  The checksums job now runs even when a platform builder failed, so
+  SHA256SUMS.txt always describes the assets the release actually holds.
+  v0.4.21 shipped a sums file from an earlier build — its later tag
+  pushes replaced the binaries without re-merging the sums, and the
+  GUI updater failed with "checksum mismatch" until the file was
+  recomputed by hand.
+
 ## [0.4.22] - 2026-12-11
 
 ### Added
