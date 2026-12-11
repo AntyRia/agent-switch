@@ -43,9 +43,7 @@ pub fn run() {
         .setup(|app| {
             // File logging for troubleshooting (the GUI's log viewer and
             // the CLI `logs` command read the same file).
-            agent_switch_core::logging::init(
-                &agent_switch_core::profile_store::config_root(),
-            );
+            agent_switch_core::logging::init(&agent_switch_core::profile_store::config_root());
             commands::spawn_profile_watcher(app.handle().clone());
             Ok(())
         })
