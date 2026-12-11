@@ -1563,10 +1563,18 @@ pub(crate) fn cmd_update(check_only: bool) -> Result<()> {
                 .context("installing the binaries failed")?;
             let _ = std::fs::remove_dir_all(&dir);
 
+            // The first line names the MAIN slot explicitly: when the
+            // update runs through the alias, `current` IS the alias file
+            // and both lines would print the same path, never mentioning
+            // the long name that just got refreshed next to it.
+            let main_path = current
+                .parent()
+                .map(|d| d.join(update::main_binary_name()))
+                .unwrap_or_else(|| current.clone());
             println!(
                 "{} {} → {}",
                 style::green(lang::t("已更新", "Updated")),
-                current.display(),
+                main_path.display(),
                 release.version()
             );
             if alias_updated {
