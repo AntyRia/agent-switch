@@ -97,6 +97,19 @@ enum Command {
     },
     /// List resumable sessions from all profile runtimes
     Sessions,
+    /// Show or set a session's display name — the alias the tables and
+    /// pickers lead with. Without TITLE it prints the current one; an
+    /// empty TITLE (or --clear) removes it. SESSION may be a unique id
+    /// prefix, since the listings show 8-char short ids.
+    Title {
+        /// Session id (or a unique prefix of it)
+        session: String,
+        /// The new title (empty clears it)
+        title: Option<String>,
+        /// Remove the title
+        #[arg(long)]
+        clear: bool,
+    },
     /// Run Codex or Claude with a profile in an isolated runtime
     Run {
         /// Profile id
@@ -199,6 +212,11 @@ fn dispatch(cli: Cli, store: &ProfileStore) -> Result<()> {
         Command::Test { profile } => cmd_test(store, &profile),
         Command::Models { profile } => cmd_models(store, &profile),
         Command::Sessions => cmd_sessions(store),
+        Command::Title {
+            session,
+            title,
+            clear,
+        } => cmd_title(store, &session, title.as_deref(), clear),
         Command::Run {
             profile,
             workspace,
@@ -230,7 +248,7 @@ pub(crate) fn print_guide() {
     println!();
     println!("Profiles:   list   show <id>   edit <id>   remove <id>   add");
     println!("Provider:   test <id>   models <id>");
-    println!("Sessions:   sessions");
+    println!("Sessions:   sessions   title <session> [name]");
     println!("Launch:     run <profile> [workspace] [-- <extra CLI args>]");
     println!("            login <profile>        official profiles only (subscription)");
     println!("System:     init   doctor   cleanup   logs [n]   settings [--edit]   update");
@@ -831,6 +849,10 @@ fn cmd_models(store: &ProfileStore, id: &str) -> Result<()> {
 pub(crate) fn cmd_sessions(store: &ProfileStore) -> Result<()> {
     let pool = sessions::list_sessions(store)?;
     let activity = sessions::session_activities(store);
+    // The user-side session meta (titles + pins) — the titles are the
+    // names the user gave their sessions (GUI or `title`), and they lead
+    // the SESSION column below.
+    let meta = sessions::load_meta(store);
     if pool.is_empty() {
         println!(
             "{}",
@@ -853,6 +875,12 @@ pub(crate) fn cmd_sessions(store: &ProfileStore) -> Result<()> {
         .collect();
     const NAME_CAP: usize = 28;
     const PREVIEW_CAP: usize = 48;
+    // A titled session leads with its own name (capped so the cell keeps
+    // the column width); the bare id only shows for untitled ones, and a
+    // titled row keeps its 8-char short id in dim — the resume handle
+    // stays reachable. " (xxxxxxxx…)" is exactly 12 columns.
+    const SESSION_CAP: usize = 36;
+    const TITLE_CAP: usize = SESSION_CAP - 12;
     let mut id_w = style::width(lang::t("PROFILE", "PROFILE"));
     let mut name_w = style::width(lang::t("名称", "NAME"));
     for s in &pool {
@@ -876,9 +904,17 @@ pub(crate) fn cmd_sessions(store: &ProfileStore) -> Result<()> {
     println!("{}", style::dim(&"-".repeat(style::width(&header))));
     for s in &pool {
         let name = names.get(s.profile_id.as_str()).copied().unwrap_or("");
+        let session_cell = match meta.titles.get(&s.session_id) {
+            Some(title) => format!(
+                "{} {}",
+                style::truncate(title, TITLE_CAP),
+                style::dim(&format!("({:.8}…)", s.session_id)),
+            ),
+            None => style::truncate(&s.session_id, SESSION_CAP),
+        };
         println!(
             "{}  {}  {}  {}  {}  {}  {}",
-            style::pad(&style::truncate(&s.session_id, 36), 36),
+            style::pad(&session_cell, SESSION_CAP),
             style::pad(s.engine.value(), 6),
             style::pad(&style::truncate(name, NAME_CAP), name_w),
             style::pad(&s.profile_id, id_w),
@@ -902,6 +938,67 @@ pub(crate) fn cmd_sessions(store: &ProfileStore) -> Result<()> {
             lang::t("（codex）", "(codex profiles)")
         ))
     );
+    Ok(())
+}
+
+/// `title` — show or set a session's display name. The GUI's Sessions
+/// page sets these too (the same sessions-meta.json); the `sessions`
+/// table and the interactive picker lead with the title, so a named
+/// session never hides behind its UUID again.
+pub(crate) fn cmd_title(
+    store: &ProfileStore,
+    session: &str,
+    title: Option<&str>,
+    clear: bool,
+) -> Result<()> {
+    // Exact id or a unique prefix — the listings show 8-char short ids.
+    let id = sessions::resolve_session_id(store, session)?;
+    // --clear and an empty title both remove it; no title at all = query.
+    let new = if clear { Some("") } else { title };
+    let Some(new) = new else {
+        let meta = sessions::load_meta(store);
+        match meta.titles.get(&id) {
+            Some(cur) => println!("{} {}", lang::t("标题：", "title:"), style::bold(cur)),
+            None => println!(
+                "{}",
+                style::dim(lang::t(
+                    "（这个会话还没有标题）",
+                    "(this session has no title)"
+                ))
+            ),
+        }
+        println!(
+            "{}",
+            style::dim(&format!(
+                "{} title <SESSION> <TITLE>   {}",
+                invoked_name(),
+                lang::t("（空标题 = 清除）", "(an empty title clears it)")
+            ))
+        );
+        return Ok(());
+    };
+    sessions::set_title(store, &id, new)?;
+    if new.trim().is_empty() {
+        println!(
+            "{} {}",
+            style::green("✓"),
+            lang::t("标题已清除", "title cleared")
+        );
+    } else {
+        println!(
+            "{} {} → {}",
+            style::green("✓"),
+            style::dim(&id),
+            style::bold(new.trim())
+        );
+        println!(
+            "{}",
+            style::dim(lang::t(
+                "sessions 表格与会话选择器会优先显示它",
+                "the sessions table and the session picker lead with it"
+            ))
+        );
+    }
     Ok(())
 }
 

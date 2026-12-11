@@ -247,6 +247,9 @@ fn action_menu(store: &ProfileStore, profile: &Profile) -> Result<()> {
 fn resume_sessions(store: &ProfileStore, profile: &Profile) -> Result<()> {
     let pool = sessions::list_sessions(store)?;
     let activity = sessions::session_activities(store);
+    // The user-side session meta — a session's own title (named in the
+    // GUI or `title`) leads its row instead of the transcript preview.
+    let meta = sessions::load_meta(store);
     let mine: Vec<&sessions::Session> =
         pool.iter().filter(|s| s.profile_id == profile.id).collect();
     if mine.is_empty() {
@@ -262,13 +265,19 @@ fn resume_sessions(store: &ProfileStore, profile: &Profile) -> Result<()> {
     println!();
     for (i, s) in mine.iter().take(SESSIONS_SHOWN).enumerate() {
         // The state carries the row colour (green running / dim closed /
-        // yellow starting …); everything secondary recedes (dim).
+        // yellow starting …); a session's own title leads the identity
+        // cell at full strength, the preview only stands in for untitled
+        // sessions; everything secondary recedes (dim).
+        let identity = match meta.titles.get(&s.session_id) {
+            Some(title) => style::truncate(title, 44),
+            None => style::dim(&style::truncate(&s.preview, 44)),
+        };
         println!(
             "  {}  {}  {}  {}  {}",
             style::dim(&format!("{:>2}", i + 1)),
             style::session_state(&activity.get(&s.session_id), 11),
             style::dim(&style::pad(&relative_age(s.modified), 11)),
-            style::dim(&style::truncate(&s.preview, 44)),
+            identity,
             style::dim(&format!("({:.8}…)", s.session_id)),
         );
     }

@@ -135,6 +135,7 @@ agent-switch add         # 交互式创建：CLI / 供应商 / 接口 / Key / �
 agent-switch test <id>   # 测试接口连通（可选）
 agent-switch run <id>    # 启动——进入 CLI 的 TUI
 agent-switch sessions    # 查看 / 恢复历史会话
+agent-switch title <会话> <名字>   # 给会话起名字——列表优先显示它
 ```
 
 > 不带参数运行 `agent-switch` 会打印这份快速上手指南和命令一览；
@@ -284,7 +285,8 @@ npm run tauri build            # 安装包 → src-tauri/target/release/bundle/
 | `agent-switch remove <PROFILE> [--yes]` | 删除 profile（会请求确认；脚本中可用 `--yes`）。 |
 | `agent-switch test <PROFILE>` | 测试供应商接口（codex：`GET <base_url>/models`；claude：`POST <base_url>/v1/messages`，1 token 请求）。 |
 | `agent-switch models <PROFILE>` | 拉取供应商的模型列表，每行一个 id。 |
-| `agent-switch sessions` | 列出所有 profile 运行环境中可恢复的会话（会话池）。 |
+| `agent-switch sessions` | 列出所有 profile 运行环境中可恢复的会话（会话池）。会话自己的标题（别名）排在表格最前；没有标题的才显示裸 id。 |
+| `agent-switch title <会话> [名字]` | 查看（不带名字）或设置会话的显示名——列表与选择器优先显示它。GUI 会话页设置的是同一份标题。支持唯一 id 前缀；空名字（或 `--clear`）清除。 |
 | `agent-switch run <PROFILE> [WORKSPACE] [-- cli 参数]` | 在隔离环境中启动该 profile 的 CLI（Codex 或 Claude；默认工作区为当前目录）。 |
 | `agent-switch login <PROFILE> [WORKSPACE]` | 为 `official` profile 登录官方账号：在 profile 的隔离环境中运行 `codex login` / Claude 登录界面。订阅凭证保存在该环境中，之后无需 API Key。 |
 | `agent-switch doctor` | 检查 Codex / Claude CLI 是否可用及配置目录状态。 |

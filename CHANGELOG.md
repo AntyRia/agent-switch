@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.25] - 2026-12-11
+
+### Fixed
+
+- **The CLI hid a session's name behind its UUID.** The `sessions` table
+  and the interactive resume picker showed only the raw session id (and
+  the transcript preview), even for sessions the user had named in the
+  GUI. Both now lead with the session's custom title; a titled row keeps
+  its 8-char short id in dim so the resume handle stays reachable, and
+  untitled sessions render exactly as before.
+
+### Added
+
+- **`ags title <SESSION> [NAME]`** — show (no NAME) or set a session's
+  display name from the CLI; the GUI's Sessions page sets the same titles
+  (one shared `sessions-meta.json`). Accepts a unique id prefix, since the
+  listings show short ids; an empty NAME or `--clear` removes the title.
+
 ## [0.4.24] - 2026-12-11
 
 ### Fixed

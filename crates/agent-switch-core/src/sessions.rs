@@ -135,6 +135,30 @@ pub fn find_session(store: &ProfileStore, session_id: &str) -> Result<Session> {
     Err(Error::Other(format!("session not found: {session_id}")))
 }
 
+/// Resolve a session id from an exact id or a unique PREFIX of it — the
+/// tables and pickers show 8-char short ids, so typing those should work.
+/// An ambiguous prefix errors with the candidates listed; an unknown one
+/// says so plainly.
+pub fn resolve_session_id(store: &ProfileStore, id_or_prefix: &str) -> Result<String> {
+    let pool = list_sessions(store)?;
+    if let Some(s) = pool.iter().find(|s| s.session_id == id_or_prefix) {
+        return Ok(s.session_id.clone());
+    }
+    let hits: Vec<&str> = pool
+        .iter()
+        .map(|s| s.session_id.as_str())
+        .filter(|id| id.starts_with(id_or_prefix))
+        .collect();
+    match hits.len() {
+        1 => Ok(hits[0].to_string()),
+        0 => Err(Error::Other(format!("no session matches '{id_or_prefix}'"))),
+        _ => Err(Error::Other(format!(
+            "ambiguous session prefix '{id_or_prefix}': {}",
+            hits.join(", ")
+        ))),
+    }
+}
+
 /// Enumerate every session file as `(path, engine, profile_id, home)`
 /// without reading any transcript content. `list_sessions` maps these
 /// through `session_from_file`; `find_session` uses them to narrow to the
@@ -1211,6 +1235,35 @@ mod tests {
         let s = find_session(&store, "s-id-42").unwrap();
         assert_eq!(s.profile_id, "p2");
         assert!(find_session(&store, "nope").is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_session_id_accepts_exact_ids_and_unique_prefixes() {
+        let root = temp_root();
+        let store = ProfileStore { root: root.clone() };
+        seed_claude_session(&store, "p1", "aaaa-1111");
+        seed_claude_session(&store, "p1", "aaaa-2222");
+        seed_claude_session(&store, "p1", "bbbb-3333");
+
+        // Exact ids always win over the prefix path.
+        assert_eq!(
+            resolve_session_id(&store, "aaaa-1111").unwrap(),
+            "aaaa-1111"
+        );
+        // A unique prefix resolves to the full id (the short-id ergonomics
+        // every table and picker offers).
+        assert_eq!(resolve_session_id(&store, "bbbb").unwrap(), "bbbb-3333");
+        assert_eq!(resolve_session_id(&store, "aaaa-22").unwrap(), "aaaa-2222");
+        // An ambiguous prefix lists the candidates instead of guessing.
+        let err = resolve_session_id(&store, "aaaa").unwrap_err().to_string();
+        assert!(
+            err.contains("aaaa-1111") && err.contains("aaaa-2222"),
+            "{err}"
+        );
+        // An unknown prefix says so.
+        let err = resolve_session_id(&store, "zzzz").unwrap_err().to_string();
+        assert!(err.contains("zzzz"), "{err}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

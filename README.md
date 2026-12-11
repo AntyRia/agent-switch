@@ -149,6 +149,7 @@ agent-switch add         # interactive: CLI / provider / endpoint / key / model
 agent-switch test <id>   # check the endpoint (optional)
 agent-switch run <id>    # launch — you land in the CLI's TUI
 agent-switch sessions    # list / resume past conversations
+agent-switch title <session> <name>   # name a session — tables lead with it
 ```
 
 > Running `agent-switch` with no arguments prints this quick-start guide
@@ -319,7 +320,8 @@ npm run tauri build            # installers → src-tauri/target/release/bundle/
 | `agent-switch remove <PROFILE> [--yes]` | Delete a profile (asks for confirmation; `--yes` for scripts). |
 | `agent-switch test <PROFILE>` | Check the provider endpoint (codex: `GET <base_url>/models`; claude: `POST <base_url>/v1/messages` with a 1-token request). |
 | `agent-switch models <PROFILE>` | Fetch the provider's model list, one id per line. |
-| `agent-switch sessions` | List resumable sessions from all profile runtimes (session pool). |
+| `agent-switch sessions` | List resumable sessions from all profile runtimes (session pool). A session's custom title leads the table; the bare id only shows for untitled ones. |
+| `agent-switch title <SESSION> [NAME]` | Show (no NAME) or set a session's display name — the alias the tables and pickers lead with. The GUI's Sessions page sets the same titles. Accepts a unique id prefix; an empty NAME (or `--clear`) removes it. |
 | `agent-switch run <PROFILE> [WORKSPACE] [-- cli args]` | Launch the profile's CLI (Codex or Claude) in an isolated runtime (default workspace: current directory). |
 | `agent-switch login <PROFILE> [WORKSPACE]` | Log in to the official account of an `official` profile: runs `codex login` / the Claude login screen in the profile's isolated home. The subscription credential stays in that home — no API key needed afterwards. |
 | `agent-switch doctor` | Check Codex / Claude CLI availability and the config directories. |
