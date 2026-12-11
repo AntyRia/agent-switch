@@ -1376,44 +1376,85 @@ pub(crate) fn cmd_update(check_only: bool) -> Result<()> {
                 );
                 return Ok(());
             }
-            let asset = update::asset_for(&release, update::PackageKind::Cli).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "no CLI package for this platform in {} — install manually:\n  {}",
-                    release.tag_name,
-                    manual_install_command()
-                )
-            })?;
             let dir =
                 std::env::temp_dir().join(format!("agent-switch-update-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&dir)?;
-            let zip_path = dir.join(&asset.name);
             let new_bin = dir.join(if cfg!(windows) {
                 "agent-switch.exe"
             } else {
                 "agent-switch"
             });
 
-            eprintln!("Downloading {} ...", asset.name);
-            let mut progress = ProgressReporter::new();
-            let downloaded =
-                update::download(&asset.browser_download_url, &zip_path, |done, total| {
-                    progress.tick(done, total)
-                });
-            // End the progress line whether the download succeeded or not —
-            // an error must never glue itself onto a half-drawn bar.
-            eprintln!();
-            downloaded?;
+            // Download + verify, with ONE self-healing retry: a checksum
+            // mismatch right after a forced check almost always means the
+            // release was re-uploaded (a re-run replaced the assets or the
+            // sums file) between the check and this download. Re-check
+            // once; if the release moved on, fetch the newer package
+            // instead of failing on a stale one. (v0.4.21 shipped a stale
+            // SHA256SUMS.txt and the update died here with "checksum
+            // mismatch".)
+            let mut release = release;
+            let mut retries_left = 1usize;
+            let zip_path;
+            loop {
+                let asset =
+                    update::asset_for(&release, update::PackageKind::Cli).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "no CLI package for this platform in {} — install manually:\n  {}",
+                            release.tag_name,
+                            manual_install_command()
+                        )
+                    })?;
+                let zp = dir.join(&asset.name);
+                eprintln!("Downloading {} ...", asset.name);
+                let mut progress = ProgressReporter::new();
+                let downloaded =
+                    update::download(&asset.browser_download_url, &zp, |done, total| {
+                        progress.tick(done, total)
+                    });
+                // End the progress line whether the download succeeded or
+                // not — an error must never glue itself onto a half-drawn bar.
+                eprintln!();
+                downloaded?;
 
-            match update::verify_against_sums(&release, &asset.name, &zip_path)? {
-                Some(digest) => eprintln!(
-                    "{} {}",
-                    style::green("SHA-256 verified:"),
-                    style::dim(&digest)
-                ),
-                None => eprintln!(
-                    "{}",
-                    style::dim("note: no checksum published for this asset — verification skipped")
-                ),
+                match update::verify_against_sums(&release, &asset.name, &zp) {
+                    Ok(digest) => {
+                        match digest {
+                            Some(digest) => eprintln!(
+                                "{} {}",
+                                style::green("SHA-256 verified:"),
+                                style::dim(&digest)
+                            ),
+                            None => eprintln!(
+                                "{}",
+                                style::dim(
+                                    "note: no checksum published for this asset — verification skipped"
+                                )
+                            ),
+                        }
+                        zip_path = zp;
+                        break;
+                    }
+                    Err(e) => {
+                        if retries_left == 0 {
+                            return Err(e.into());
+                        }
+                        retries_left -= 1;
+                        eprintln!(
+                            "{}",
+                            style::yellow(lang::t(
+                                "校验和不符——发布包可能刚被替换，重新检查并重试 …",
+                                "checksum mismatch — the release may have been re-uploaded; re-checking and retrying …",
+                            ))
+                        );
+                        match update::check(true, Duration::from_secs(10)) {
+                            update::CheckOutcome::Known { release: fresh, .. } => {
+                                release = fresh;
+                            }
+                            update::CheckOutcome::Unavailable => return Err(e.into()),
+                        }
+                    }
+                }
             }
 
             update::extract_cli_binary(&zip_path, &new_bin).context("extracting the zip failed")?;

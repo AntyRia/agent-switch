@@ -538,8 +538,14 @@ pub async fn fetch_models(m: ModelsInput) -> Result<ModelsOut, String> {
     } else {
         m.auth_mode.as_deref()
     };
-    let r = agent_switch_core::models::fetch_models(engine, &m.base_url, &key, auth_mode, m.ca_cert.as_deref())
-        .map_err(|e| e.to_string())?;
+    let r = agent_switch_core::models::fetch_models(
+        engine,
+        &m.base_url,
+        &key,
+        auth_mode,
+        m.ca_cert.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
     Ok(ModelsOut {
         ok: r.ok,
         message: r.message,
@@ -562,8 +568,7 @@ fn settings_for_launch(settings: Settings, use_proxy: Option<bool>) -> Result<Se
         Some(true) => {
             if settings.proxy_url().is_none() {
                 return Err(
-                    "proxy not configured — set the proxy host and port in settings first"
-                        .into(),
+                    "proxy not configured — set the proxy host and port in settings first".into(),
                 );
             }
             Ok(settings)
@@ -754,9 +759,7 @@ pub async fn get_server_cache(
 /// Export every assistant request across all sessions as CSV. The user
 /// picks the destination with the dialog plugin; the backend writes it.
 #[tauri::command]
-pub async fn export_usage_csv(
-    path: String,
-) -> Result<agent_switch_core::usage::CsvExport, String> {
+pub async fn export_usage_csv(path: String) -> Result<agent_switch_core::usage::CsvExport, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let store = ProfileStore::new();
         agent_switch_core::usage::export_csv(&store, std::path::Path::new(&path))
@@ -806,13 +809,16 @@ pub async fn clear_unpinned_sessions() -> Result<usize, String> {
 /// overrides the global proxy setting for this launch only (see
 /// `settings_for_launch`).
 #[tauri::command]
-pub async fn resume_session(session_id: String, use_proxy: Option<bool>) -> Result<LaunchOut, String> {
+pub async fn resume_session(
+    session_id: String,
+    use_proxy: Option<bool>,
+) -> Result<LaunchOut, String> {
     let store = ProfileStore::new();
     let session = agent_switch_core::sessions::find_session(&store, &session_id)
         .map_err(|e| e.to_string())?;
     let settings = settings_for_launch(Settings::load(), use_proxy)?;
-    let (launch, outcome) = launcher::resume_in_terminal(&store, &session, &settings)
-        .map_err(|e| e.to_string())?;
+    let (launch, outcome) =
+        launcher::resume_in_terminal(&store, &session, &settings).map_err(|e| e.to_string())?;
     Ok(LaunchOut {
         runtime_id: launch.runtime_id,
         script_path: launch.script_path.to_string_lossy().into_owned(),
@@ -936,7 +942,11 @@ pub async fn save_settings(s: SettingsIn) -> Result<(), String> {
         } else {
             settings.terminal.clone()
         },
-        if settings.pool_dir.is_empty() { "default".to_string() } else { settings.pool_dir.clone() },
+        if settings.pool_dir.is_empty() {
+            "default".to_string()
+        } else {
+            settings.pool_dir.clone()
+        },
     ));
     Ok(())
 }
@@ -987,18 +997,25 @@ pub async fn get_pool_status() -> Result<PoolStatusOut, String> {
     let current = store.runtime_dir();
     let legacy = store.root.join("runtime");
     let legacy_is_other = legacy.is_dir()
-        && std::fs::canonicalize(&legacy).ok()
-            != std::fs::canonicalize(&current).ok();
+        && std::fs::canonicalize(&legacy).ok() != std::fs::canonicalize(&current).ok();
     Ok(PoolStatusOut {
         default_dir: store.default_runtime_dir().display().to_string(),
         current_dir: current.display().to_string(),
         custom: !store.settings().pool_dir.trim().is_empty(),
         exists: current.is_dir(),
-        entries: if current.is_dir() { count_dirs(&current) } else { 0 },
+        entries: if current.is_dir() {
+            count_dirs(&current)
+        } else {
+            0
+        },
         sessions: agent_switch_core::sessions::list_sessions(&store)
             .map(|pool| pool.len() as u64)
             .unwrap_or(0),
-        legacy_entries: if legacy_is_other { count_dirs(&legacy) } else { 0 },
+        legacy_entries: if legacy_is_other {
+            count_dirs(&legacy)
+        } else {
+            0
+        },
         open_sessions: {
             let activity = agent_switch_core::sessions::session_activities(&store);
             let mut open: Vec<OpenSessionOut> = activity
@@ -1020,7 +1037,9 @@ pub async fn get_pool_status() -> Result<PoolStatusOut, String> {
 /// holding the homes), then move every home into the new root. The report
 /// lists what moved, what was stopped and what failed.
 #[tauri::command]
-pub async fn migrate_pool_to(path: String) -> Result<agent_switch_core::pool::PoolMigration, String> {
+pub async fn migrate_pool_to(
+    path: String,
+) -> Result<agent_switch_core::pool::PoolMigration, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let store = ProfileStore::new();
         let to = path.trim().to_string();
@@ -1033,13 +1052,12 @@ pub async fn migrate_pool_to(path: String) -> Result<agent_switch_core::pool::Po
         let previous_pool_dir = Settings::load().pool_dir.trim().to_string();
         let mut settings = Settings::load();
         // The default root is addressed as "" (the status chips read that).
-        settings.pool_dir = if to.eq_ignore_ascii_case(
-            &store.default_runtime_dir().to_string_lossy(),
-        ) {
-            String::new()
-        } else {
-            to.clone()
-        };
+        settings.pool_dir =
+            if to.eq_ignore_ascii_case(&store.default_runtime_dir().to_string_lossy()) {
+                String::new()
+            } else {
+                to.clone()
+            };
         settings.save().map_err(|e| e.to_string())?;
 
         let mut extra: Vec<std::path::PathBuf> = Vec::new();
@@ -1061,7 +1079,13 @@ pub async fn migrate_pool_to(path: String) -> Result<agent_switch_core::pool::Po
         }
         let homes: Vec<std::path::PathBuf> = sources
             .iter()
-            .flat_map(|r| std::fs::read_dir(r).into_iter().flatten().filter_map(|e| e.ok()).map(|e| e.path()))
+            .flat_map(|r| {
+                std::fs::read_dir(r)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.path())
+            })
             .filter(|p| p.is_dir())
             .collect();
 
@@ -1200,15 +1224,6 @@ pub fn start_update(app: tauri::AppHandle) -> Result<String, String> {
     if !agent_switch_core::update::is_newer(&release.tag_name) {
         return Err("already on the latest version".into());
     }
-    let asset =
-        agent_switch_core::update::asset_for(&release, agent_switch_core::update::PackageKind::Gui)
-            .ok_or_else(|| {
-                format!(
-                    "no packaged build for this platform in {} — download manually: {}",
-                    release.tag_name,
-                    agent_switch_core::update::RELEASES_URL
-                )
-            })?;
     let ns = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -1218,21 +1233,66 @@ pub fn start_update(app: tauri::AppHandle) -> Result<String, String> {
         std::process::id()
     ));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let file = dir.join(&asset.name);
 
-    let progress_app = app.clone();
-    agent_switch_core::update::download(&asset.browser_download_url, &file, move |done, total| {
-        let _ = progress_app.emit(
-            "update-progress",
-            serde_json::json!({ "done": done, "total": total }),
-        );
-    })
-    .map_err(|e| e.to_string())?;
-    match agent_switch_core::update::verify_against_sums(&release, &asset.name, &file)
-        .map_err(|e| e.to_string())?
-    {
-        Some(_) => {}
-        None => logging::info("update: no published checksum for the asset — skipped verification"),
+    // Download + verify, with ONE self-healing retry: a checksum mismatch
+    // right after a fresh check almost always means the release was
+    // re-uploaded (a re-run replaced the assets or the sums file) between
+    // the check above and this download. Re-check once; if the release
+    // moved on, download the newer package instead of failing on a stale
+    // one. (v0.4.21 shipped a stale SHA256SUMS.txt and the update died
+    // here with "checksum mismatch".)
+    let mut release = release;
+    let mut retries_left = 1usize;
+    let file;
+    loop {
+        let asset = agent_switch_core::update::asset_for(
+            &release,
+            agent_switch_core::update::PackageKind::Gui,
+        )
+        .ok_or_else(|| {
+            format!(
+                "no packaged build for this platform in {} — download manually: {}",
+                release.tag_name,
+                agent_switch_core::update::RELEASES_URL
+            )
+        })?;
+        let f = dir.join(&asset.name);
+        let progress_app = app.clone();
+        agent_switch_core::update::download(&asset.browser_download_url, &f, move |done, total| {
+            let _ = progress_app.emit(
+                "update-progress",
+                serde_json::json!({ "done": done, "total": total }),
+            );
+        })
+        .map_err(|e| e.to_string())?;
+        match agent_switch_core::update::verify_against_sums(&release, &asset.name, &f) {
+            Ok(digest) => {
+                if digest.is_none() {
+                    logging::info(
+                        "update: no published checksum for the asset — skipped verification",
+                    );
+                }
+                file = f;
+                break;
+            }
+            Err(e) => {
+                if retries_left == 0 {
+                    return Err(e.to_string());
+                }
+                retries_left -= 1;
+                logging::warn(&format!(
+                    "update: checksum mismatch ({e}) — re-checking the release and retrying"
+                ));
+                match agent_switch_core::update::check(true, std::time::Duration::from_secs(10)) {
+                    agent_switch_core::update::CheckOutcome::Known { release: fresh, .. } => {
+                        release = fresh;
+                    }
+                    agent_switch_core::update::CheckOutcome::Unavailable => {
+                        return Err(e.to_string())
+                    }
+                }
+            }
+        }
     }
 
     #[cfg(target_os = "macos")]
