@@ -101,9 +101,6 @@ pub fn red(text: &str) -> String {
 pub fn yellow(text: &str) -> String {
     paint(Color::Yellow, text)
 }
-pub fn cyan(text: &str) -> String {
-    paint(Color::Cyan, text)
-}
 pub fn dim(text: &str) -> String {
     paint(Color::Dim, text)
 }
