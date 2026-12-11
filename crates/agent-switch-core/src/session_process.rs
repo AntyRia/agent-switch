@@ -546,13 +546,12 @@ fn is_gone(pid: u32) -> bool {
 
 #[cfg(all(unix, not(target_os = "linux")))]
 fn is_gone(pid: u32) -> bool {
-    match unsafe { libc::kill(pid as libc::pid_t, 0) } {
-        0 => false,
-        _ => {
-            // EPERM: the process exists but belongs to another user.
-            matches!(unsafe { *libc::__errno_location() }, libc::ESRCH)
-        }
-    }
+    // kill(0) reports existence. A non-zero rc is ESRCH (gone) or EPERM
+    // (alive, another user's process) — telling them apart needs errno,
+    // and Apple targets have no `__errno_location` (glibc-only). Every
+    // pid agent-switch checks is its own user's, so EPERM never applies
+    // in practice and rc != 0 means gone.
+    (unsafe { libc::kill(pid as libc::pid_t, 0) }) != 0
 }
 
 #[cfg(windows)]
