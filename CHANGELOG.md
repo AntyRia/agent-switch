@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.22] - 2026-12-11
+
+### Added
+
+- **`model.max_output_tokens` — per-profile output cap.** A relay whose
+  response ceiling sits below what Claude Code requests ends the reply at
+  its ceiling and Claude Code errors with "response exceeded the N output
+  token maximum". The new optional profile field (GUI: *Max output tokens*
+  / 输出上限 on claude profiles) is injected as
+  `CLAUDE_CODE_MAX_OUTPUT_TOKENS` on every launch path, so the CLI asks
+  for exactly what the relay allows.
+
 ## [0.4.21] - 2026-12-10
 
 ### Added

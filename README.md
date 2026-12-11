@@ -568,6 +568,10 @@ Field notes:
 - `model.effort` — claude only, optional: reasoning effort injected as
   `CLAUDE_CODE_EFFORT_LEVEL`. Set it when the server rejects the CLI's
   default (some vLLM builds accept only `xhigh` / `medium` / `low`).
+- `model.max_output_tokens` — claude only, optional: output cap in tokens
+  injected as `CLAUDE_CODE_MAX_OUTPUT_TOKENS`. Set it when a relay ends
+  replies at its own ceiling and Claude Code reports "response exceeded
+  the N output token maximum".
 - `model.models` — model list refreshed after a successful provider fetch. Stale
   entries are removed on success; when the provider cannot be reached, the last
   catalog remains so an offline launch can still be attempted.

@@ -619,6 +619,7 @@ fn read_profile_answers<'a>(
             default: model,
             effort: None,
             context_window: None,
+            max_output_tokens: None,
             models: Vec::new(),
         },
         codex: CodexConfig { provider_name },

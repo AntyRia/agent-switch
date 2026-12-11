@@ -35,6 +35,9 @@ interface FormState {
   // Claude only: reasoning effort, injected as CLAUDE_CODE_EFFORT_LEVEL.
   // Empty = the CLI's default.
   effort: string;
+  // Claude only: output cap (tokens), injected as
+  // CLAUDE_CODE_MAX_OUTPUT_TOKENS. Empty = the CLI's default.
+  max_output_tokens: string;
   // Codex only: context window (tokens) for the generated model catalog.
   // Empty = Codex's default window; auto-filled from the server's
   // max_model_len when fetching the model list.
@@ -72,6 +75,7 @@ const EMPTY_FORM: FormState = {
   api_key: "",
   model: "",
   effort: "",
+  max_output_tokens: "",
   context_window: "",
   model_list: "",
   auth_mode: "auth_token",
@@ -155,6 +159,8 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
           api_key: p.provider.api_key,
           model: p.model.default,
           effort: p.model.effort ?? "",
+          max_output_tokens:
+            p.model.max_output_tokens != null ? String(p.model.max_output_tokens) : "",
           context_window:
             p.model.context_window != null ? String(p.model.context_window) : "",
           model_list: (p.model.models ?? []).join(", "),
@@ -318,6 +324,14 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
       setSaving(false);
       return;
     }
+    const mo = form.max_output_tokens.trim();
+    // The output cap is optional, but when present it must be a positive
+    // integer (it travels verbatim into CLAUDE_CODE_MAX_OUTPUT_TOKENS).
+    if (mo !== "" && (!/^\d+$/.test(mo) || mo === "0")) {
+      setSaveError(t("maxOutputInvalid"));
+      setSaving(false);
+      return;
+    }
     const profile: Profile = {
       id: trimmedId,
       name: form.name.trim(),
@@ -345,6 +359,7 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
           form.cli === "claude" && form.effort.trim() !== ""
             ? form.effort.trim()
             : null,
+        max_output_tokens: form.cli === "claude" && mo !== "" ? Number(mo) : null,
         context_window:
           form.cli === "codex" && cw !== "" && /^\d+$/.test(cw)
             ? Number(cw)
@@ -637,6 +652,20 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
               onChange={(e) => set("effort", e.target.value)}
             />
             <span className="hint">{t("effortHint")}</span>
+          </label>
+        )}
+
+        {isClaude && (
+          <label className="field span-2">
+            <span>{t("fMaxOutput")}</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={form.max_output_tokens}
+              placeholder={t("maxOutputPh")}
+              onChange={(e) => set("max_output_tokens", e.target.value)}
+            />
+            <span className="hint">{t("maxOutputHint")}</span>
           </label>
         )}
       </div>

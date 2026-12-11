@@ -58,6 +58,14 @@ pub fn validate_profile(p: &Profile) -> Vec<String> {
     if p.model.default.trim().is_empty() {
         errors.push("model.default must not be empty".to_string());
     }
+    // The optional output cap travels verbatim into CLAUDE_CODE_MAX_OUTPUT_TOKENS;
+    // zero is meaningless and the upper bound keeps a typo from asking a
+    // relay for a million tokens.
+    if let Some(cap) = p.model.max_output_tokens {
+        if cap == 0 || cap > 1_000_000 {
+            errors.push("model.max_output_tokens must be between 1 and 1000000".to_string());
+        }
+    }
     if p.codex.provider_name.trim().is_empty() {
         errors.push("codex.provider_name must not be empty".to_string());
     }
@@ -86,6 +94,7 @@ mod tests {
                 default: "gpt-5.6".into(),
                 effort: None,
                 context_window: None,
+                max_output_tokens: None,
                 models: Vec::new(),
             },
             codex: CodexConfig {
@@ -195,5 +204,22 @@ mod tests {
         assert!(validate_profile(&p).is_empty());
         p.provider.auth_mode = Some("bearer".into());
         assert!(validate_profile(&p).iter().any(|e| e.contains("auth_mode")));
+    }
+
+    #[test]
+    fn max_output_tokens_validated() {
+        let mut p = profile();
+        p.model.max_output_tokens = Some(32000);
+        assert!(validate_profile(&p).is_empty());
+        p.model.max_output_tokens = Some(0);
+        assert!(validate_profile(&p)
+            .iter()
+            .any(|e| e.contains("max_output_tokens")));
+        p.model.max_output_tokens = Some(1_000_001);
+        assert!(validate_profile(&p)
+            .iter()
+            .any(|e| e.contains("max_output_tokens")));
+        p.model.max_output_tokens = None;
+        assert!(validate_profile(&p).is_empty());
     }
 }

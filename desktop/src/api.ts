@@ -47,6 +47,9 @@ export interface Profile {
     effort: string | null;
     /** Codex only: context window in tokens; null = Codex default (272000). */
     context_window: number | null;
+    /** Claude only: output cap in tokens (CLAUDE_CODE_MAX_OUTPUT_TOKENS);
+     *  null = the CLI's default. Set it to a relay's response ceiling. */
+    max_output_tokens: number | null;
     /** Every known model id for the provider. Strictly synced from the
      *  server on every new codex launch (models the upstream no longer
      *  serves are removed, new ones added, the default model always kept)

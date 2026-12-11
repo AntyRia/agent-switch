@@ -109,6 +109,9 @@ pub struct ModelOut {
     pub effort: Option<String>,
     /// Codex only: context window in tokens (null when unset).
     pub context_window: Option<u32>,
+    /// Optional output cap in tokens (null when unset) — the relay
+    /// ceiling Claude Code should respect.
+    pub max_output_tokens: Option<u32>,
     /// Every known model id for the provider (server list merged with
     /// manual entries). Written into the codex model catalog, so this is
     /// what the TUI's /model switcher offers.
@@ -162,6 +165,9 @@ pub struct ModelIn {
     /// Codex only: context window in tokens; absent/null when unset.
     #[serde(default)]
     pub context_window: Option<u32>,
+    /// Optional output cap in tokens; absent/null when unset.
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
     /// Every known model id (absent from older frontends → empty).
     #[serde(default)]
     pub models: Vec<String>,
@@ -353,6 +359,7 @@ fn profile_out(p: &Profile) -> ProfileOut {
             default: p.model.default.clone(),
             effort: p.model.effort.clone(),
             context_window: p.model.context_window,
+            max_output_tokens: p.model.max_output_tokens,
             models: p.model.models.clone(),
         },
         codex: CodexOut {
@@ -390,6 +397,7 @@ fn profile_in(p: ProfileIn) -> Profile {
                 .filter(|e| !e.trim().is_empty())
                 .map(|e| e.trim().to_string()),
             context_window: p.model.context_window,
+            max_output_tokens: p.model.max_output_tokens,
             // Trim entries, drop empties and duplicates (order kept);
             // the stored profile should stay as clean as the input.
             models: {

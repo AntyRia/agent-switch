@@ -439,6 +439,7 @@ mod tests {
                 default: "gpt-test".into(),
                 effort: None,
                 context_window: None,
+                max_output_tokens: None,
                 models: Vec::new(),
             },
             codex: agent_switch_core::profile::CodexConfig {

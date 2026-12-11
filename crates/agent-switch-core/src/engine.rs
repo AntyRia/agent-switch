@@ -96,6 +96,7 @@ mod tests {
                 default: "m".into(),
                 effort: None,
                 context_window: None,
+                max_output_tokens: None,
                 models: Vec::new(),
             },
             codex: CodexConfig {

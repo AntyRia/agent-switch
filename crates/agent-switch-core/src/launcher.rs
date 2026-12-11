@@ -251,6 +251,13 @@ pub fn launch_in_runtime(
             {
                 cmd.env("CLAUDE_CODE_EFFORT_LEVEL", effort);
             }
+            // Optional per-profile output cap: a relay whose ceiling is
+            // below what Claude Code requests ends the reply early and
+            // Claude Code errors; the cap tells it the ceiling up front
+            // (see ModelConfig.max_output_tokens).
+            if let Some(cap) = profile.model.max_output_tokens {
+                cmd.env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", cap.to_string());
+            }
         }
     }
     for (k, v) in proxy_env_pairs(settings) {
@@ -323,6 +330,9 @@ fn non_secret_env(runtime: &Runtime, profile: &Profile) -> Vec<(&'static str, St
                 .filter(|e| !e.trim().is_empty())
             {
                 v.push(("CLAUDE_CODE_EFFORT_LEVEL", effort.to_string()));
+            }
+            if let Some(cap) = profile.model.max_output_tokens {
+                v.push(("CLAUDE_CODE_MAX_OUTPUT_TOKENS", cap.to_string()));
             }
             v
         }
@@ -759,6 +769,7 @@ mod tests {
                 },
                 effort: None,
                 context_window: None,
+                max_output_tokens: None,
                 models: Vec::new(),
             },
             codex: CodexConfig {
@@ -1123,6 +1134,32 @@ mod tests {
         assert!(keys.contains("PATH"));
         std::env::remove_var("CLAUDE_CODE_CHILD_SESSION");
         std::env::remove_var("ANTHROPIC_AUTH_TOKEN");
+    }
+
+    #[test]
+    fn claude_start_script_carries_the_output_cap() {
+        let dir = std::env::temp_dir().join(format!(
+            "as-script-cap-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let store = ProfileStore { root: dir.clone() };
+        let mut p = profile("claude", Some("sk-cap".into()), None, None);
+        p.model.max_output_tokens = Some(32000);
+        let launch = prepare_terminal_launch_impl(
+            &store,
+            &p,
+            &Settings::default(),
+            &dir,
+            &[],
+            "start",
+            None,
+        )
+        .unwrap();
+        let content = std::fs::read_to_string(&launch.script_path).unwrap();
+        assert!(content.contains("CLAUDE_CODE_MAX_OUTPUT_TOKENS"));
+        assert!(content.contains("32000"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -514,6 +514,9 @@ claude 的官方配置：`type = "official"`、
 - `model.effort` —— 仅 claude，可选：以 `CLAUDE_CODE_EFFORT_LEVEL`
   注入的思考强度。当服务端不接受 CLI 默认值时设置（部分 vLLM 构建只
   接受 `xhigh` / `medium` / `low`）。
+- `model.max_output_tokens` —— 仅 claude，可选：输出上限（token），以
+  `CLAUDE_CODE_MAX_OUTPUT_TOKENS` 注入。当中转站在自己的上限截断回复、
+  Claude Code 报 "response exceeded the N output token maximum" 时填写。
 - `model.models` —— 成功获取模型列表后刷新；成功时删除旧条目，服务端不可达
   时保留最近目录，以便仍可尝试离线启动。
 - `codex.provider_name` —— 生成的 Codex 配置中 `[model_providers.<name>]`

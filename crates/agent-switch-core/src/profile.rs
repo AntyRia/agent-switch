@@ -67,6 +67,13 @@ pub struct ModelConfig {
     /// (272000) is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u32>,
+    /// Optional output cap in tokens, injected as
+    /// CLAUDE_CODE_MAX_OUTPUT_TOKENS (claude engine). Set it when a relay
+    /// caps the model's responses below what Claude Code requests — such
+    /// a relay ends the reply at its ceiling and Claude Code reports
+    /// "response exceeded the N output token maximum".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
     /// Every known model id for this provider: the profile's default model
     /// plus what the server currently reports (strict sync, refreshed on
     /// every new Codex launch — models the server no longer serves are
@@ -161,6 +168,9 @@ impl Profile {
         if let Some(window) = self.model.context_window {
             s.push_str(&format!("context_window = {window}\n"));
         }
+        if let Some(cap) = self.model.max_output_tokens {
+            s.push_str(&format!("max_output_tokens = {cap}\n"));
+        }
         if let Some(effort) = &self.model.effort {
             if !effort.trim().is_empty() {
                 s.push_str(&format!("effort = {}\n", toml_str(effort)));
@@ -183,6 +193,38 @@ fn toml_str(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn max_output_tokens_survives_a_toml_round_trip() {
+        let p = Profile {
+            id: "cap".into(),
+            name: "Cap".into(),
+            description: String::new(),
+            provider: ProviderConfig {
+                provider_type: "relay".into(),
+                base_url: "https://relay.example.com/v1".into(),
+                api_key: Some("sk".into()),
+                api_key_env: None,
+                auth_mode: None,
+                ca_cert: None,
+            },
+            model: ModelConfig {
+                default: "m".into(),
+                effort: None,
+                context_window: None,
+                max_output_tokens: Some(32000),
+                models: Vec::new(),
+            },
+            codex: CodexConfig {
+                provider_name: "cap".into(),
+            },
+            cli: "claude".into(),
+        };
+        let toml_text = p.to_toml();
+        assert!(toml_text.contains("max_output_tokens = 32000"));
+        let back: Profile = toml::from_str(&toml_text).unwrap();
+        assert_eq!(back, p);
+    }
 
     #[test]
     fn normalize_collapses_legacy_types() {

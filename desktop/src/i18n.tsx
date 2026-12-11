@@ -108,6 +108,11 @@ const EN = {
   effortPh: "e.g. xhigh, medium, low",
   effortHint:
     "Claude only — injected as CLAUDE_CODE_EFFORT_LEVEL. Set it when the server rejects the CLI's default (some vLLM builds accept only xhigh / medium / low).",
+  fMaxOutput: "Max output tokens (optional)",
+  maxOutputPh: "e.g. 32000",
+  maxOutputHint:
+    "Claude only — the relay's ceiling for one response, injected as CLAUDE_CODE_MAX_OUTPUT_TOKENS. Fill it in when a relay ends the reply with \"response exceeded the N output token maximum\".",
+  maxOutputInvalid: "Max output tokens must be a positive integer.",
   fAuthMode: "Key mode",
   authBearer: "Bearer — ANTHROPIC_AUTH_TOKEN",
   authApiKey: "x-api-key — ANTHROPIC_API_KEY",
@@ -396,6 +401,11 @@ const ZH: Record<TKey, string> = {
   effortPh: "如 xhigh / medium / low",
   effortHint:
     "仅 Claude——以 CLAUDE_CODE_EFFORT_LEVEL 注入。当服务器不接受 CLI 默认值时设置（部分 vLLM 只接受 xhigh / medium / low）。",
+  fMaxOutput: "输出上限（可选）",
+  maxOutputPh: "如 32000",
+  maxOutputHint:
+    "仅 Claude——中转站单次响应的上限，注入为 CLAUDE_CODE_MAX_OUTPUT_TOKENS。当中转站以「response exceeded the N output token maximum」截断回复时填写。",
+  maxOutputInvalid: "输出上限必须是正整数。",
   fAuthMode: "Key 传递方式",
   authBearer: "Bearer — ANTHROPIC_AUTH_TOKEN",
   authApiKey: "x-api-key — ANTHROPIC_API_KEY",
