@@ -427,6 +427,7 @@ mod tests {
         assert_eq!(tag_of("weird banner"), "weird_banner");
     }
 
+    #[cfg(windows)]
     #[test]
     fn shim_target_expands_dp0() {
         let dir = std::env::temp_dir().join(format!("as-shim-{}", uuid::Uuid::new_v4()));
