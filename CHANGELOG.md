@@ -5,6 +5,110 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.4.27] - 2026-12-14
+
+### Added
+
+- **Versioned CLI snapshots (Windows; no more update gaps).** The first launch of
+  each installed CLI version is hard-linked into
+  `<config-root>/clis/<engine>/<version>/` and every profile launches that
+  immutable copy. A CLI self-update now produces a second snapshot: new
+  sessions start on the new version, while a resumed session runs the
+  version recorded in its transcript (`version` / `cli_version`). A broken
+  or half-finished live install falls back to the last good snapshot
+  instead of stranding every profile. Claude launches also carry
+  `DISABLE_AUTOUPDATER=1`, so Agent Switch decides when a new version is
+  adopted (on the next launch, after the live CLI passes a health check).
+- **Codex capability detection now reads the CLI's own catalog.**
+  `codex debug models` is the source of truth for the per-model reasoning
+  ladder, context window and default: `gpt-6.1-sol` is 500K context and
+  `gpt-6.3-astra` exposes `persistent`, while a small model may have no
+  `ultra` at all. The editor's effort field is a picker fed by that exact
+  ladder (labels: Low / Medium / High / Extra high / Persistent / Max /
+  Ultra) with the CLI's description for the selected level. `max` is the
+  recommended default; `ultra` and `persistent` stay selectable. The
+  generated Codex model catalog copies the same per-model metadata and
+  `max_context_window` (872K) instead of flattening every model to 272K.
+- **Session pool collapses Codex resume snapshots.** Codex writes a new
+  rollout file on every resume while keeping the same `session_meta.id` and
+  copying the full history. The pool previously listed every file, so one
+  conversation appeared several times and rename/delete targeted a stale
+  snapshot. `list_sessions` now keeps only the newest snapshot per
+  `(profile, engine, session id)`, `find_session` returns that newest
+  snapshot, and delete removes the whole lineage. Renaming stays a
+  `sessions-meta.json` display-only operation (the transcript is never
+  rewritten); it updates the row immediately and shows an explicit hint
+  when the session is still open.
+- **Usage page rebuilt as a dashboard.** Four KPI cards (prompt, client
+  hit rate with a meter, output, sessions/turns) replace the two oversized
+  cards; the trend card now carries daily-average/peak facts; the former
+  tall server card becomes a compact **Cache health** panel with a client
+  hit ring, token-composition strip, local-vLLM stats and a collapsible
+  methodology note. The session table has a count badge, consolidated
+  filters, a clear-filters action and a labelled input/cache/output trio;
+  the whole page has staggered entrance animations and responsive
+  breakpoints (4→2→1 KPI columns, single-column chart/cache stack).
+- **Capability fields are empty by default; one explicit action fills them.**
+  Opening a profile or changing the model no longer auto-fetches `/v1/models`
+  or silently applies catalog defaults. An empty-state callout explains that
+  the fields stay empty until the user clicks the single **Detect &
+  recommend** button, which probes the provider (or reads the Codex CLI
+  catalog) and fills reasoning level, context, output and auto-compact in
+  one go. A field the probe cannot determine is left untouched, so a
+  manually typed custom effort survives when no ladder is detected.
+- **The effort probe now tests every level instead of assuming.** A vLLM
+  can accept `low/high/xhigh` while rejecting `medium` and `max`; the old
+  probe found one accepted level and offered the whole ladder, so Medium
+  failed after selection. The probe now records exactly the values the
+  provider accepted (e.g. `["low","high","xhigh"]`) and builds the picker
+  from that list. A relay that ignores unknown values still gets no
+  invented ladder.
+- **Self-hosted/vLLM models are no longer given a fake effort ladder.**
+  An unknown model declares no reasoning levels: the editor falls back to a
+  free-text effort field instead of offering Claude/Codex levels that the
+  server never advertised. A probe only fills the ladder when the provider
+  strictly validates effort values. The single **Detect & recommend** action
+  asks `/v1/models` for `max_model_len`, so a vLLM deployment's 1M window
+  drives both the context field and auto-compact instead of staying blank.
+- **Auto-compact now keeps up to 90% of the window.** The old 75% cap made
+  a 1M model compact at 750K (and a 272K Codex default at 204K). The rule
+  is now `min(90% of context, context - output reserve - 32K)`: 1M with a
+  128K output ceiling compacts at 840K, an 872K Codex window at 785K, and
+  a vLLM 1M window with a 32K output at 944K.
+- **Model capability detection + recommended config.** The provider editor
+  can probe a model's real effort ladder (one 16-token request per
+  candidate, with a sentinel that detects relays which ignore unknown
+  effort values) and shows the context window, output ceiling and a safe
+  auto-compact point. "Use recommended config" fills all four fields from
+  the local model catalog plus the server's `max_model_len`; the same
+  recommendation auto-fills empty fields when a model is typed or fetched.
+- **`auto_compact_window` profile field.** Written as
+  `CLAUDE_CODE_AUTO_COMPACT_WINDOW` for Claude and
+  `auto_compact_token_limit` in the Codex model catalog. Combined with the
+  new full `context_window` support for Claude
+  (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`), the highest-effort/longest-context
+  setup no longer trips the provider's context limit.
+
+### Changed
+
+- The editor's parameter area is engine-aware and shared: effort is now a
+  datalist fed by detection (Claude *and* Codex), context/auto-compact are
+  visible for both engines, and the hints describe what is actually
+  injected.
+- **The provider editor is now a sectioned, animated layout.** Basics,
+  connection, model and capabilities are four numbered cards; optional CA
+  and model-list fields fold behind animated disclosures; capability
+  values are four metric cards (effort / context / max output /
+  auto-compact) with detect and "use recommended config" actions; a sticky
+  footer keeps test status and Save visible. It collapses to one column
+  under 900 px and to stacked metric cards under 560 px.
+- **Every page follows the window width.** The topbar navigation wraps and
+  scrolls horizontally on narrow windows, provider cards reflow, session
+  rows stack their action column, and the About/Settings grids collapse to
+  one column. Reduced-motion users get the same layout without animation.
+
 ## [0.4.26] - 2026-12-11
 
 ### Fixed

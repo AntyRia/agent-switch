@@ -122,6 +122,16 @@ If a required CLI is missing, both the command line and the GUI tell you
 exactly which one to install — and the GUI disables launching until you do.
 `agent-switch doctor` checks everything at any time.
 
+**CLI updates do not break running profiles (Windows).** The first time Agent Switch
+sees an installed CLI version, it hard-links the CLI (and its npm package
+tree) into `<config-root>/clis/<engine>/<version>/` and launches that
+immutable copy. A later `npm install -g …` or a CLI's own auto-updater
+produces a second snapshot: new sessions use the new version, while a
+resumed session runs the version recorded in its transcript. If a live
+install is half-finished or missing, the last good snapshot keeps working.
+Claude sessions launched by Agent Switch carry `DISABLE_AUTOUPDATER=1`, so
+updates are adopted between sessions, never in the middle of one.
+
 ## Quick start
 
 A three-step path from install to first conversation.

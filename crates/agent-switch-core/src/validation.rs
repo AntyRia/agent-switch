@@ -66,6 +66,25 @@ pub fn validate_profile(p: &Profile) -> Vec<String> {
             errors.push("model.max_output_tokens must be between 1 and 1000000".to_string());
         }
     }
+    if let Some(window) = p.model.context_window {
+        if window < 1_000 || window > 10_000_000 {
+            errors.push("model.context_window must be between 1000 and 10000000".to_string());
+        }
+    }
+    if let Some(compact) = p.model.auto_compact_window {
+        if compact < 1_000 || compact > 10_000_000 {
+            errors.push(
+                "model.auto_compact_window must be between 1000 and 10000000".to_string(),
+            );
+        }
+        if let Some(window) = p.model.context_window {
+            if compact >= window {
+                errors.push(
+                    "model.auto_compact_window must be below model.context_window".to_string(),
+                );
+            }
+        }
+    }
     if p.codex.provider_name.trim().is_empty() {
         errors.push("codex.provider_name must not be empty".to_string());
     }
@@ -95,6 +114,7 @@ mod tests {
                 effort: None,
                 context_window: None,
                 max_output_tokens: None,
+                auto_compact_window: None,
                 models: Vec::new(),
             },
             codex: CodexConfig {

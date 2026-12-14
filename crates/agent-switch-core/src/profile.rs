@@ -74,6 +74,12 @@ pub struct ModelConfig {
     /// "response exceeded the N output token maximum".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u32>,
+    /// At how many context tokens the CLI auto-compacts (Claude
+    /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, Codex catalog
+    /// `auto_compact_token_limit`). Recommended values leave room for
+    /// `max_output_tokens` below the model's context window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_compact_window: Option<u32>,
     /// Every known model id for this provider: the profile's default model
     /// plus what the server currently reports (strict sync, refreshed on
     /// every new Codex launch — models the server no longer serves are
@@ -171,6 +177,9 @@ impl Profile {
         if let Some(cap) = self.model.max_output_tokens {
             s.push_str(&format!("max_output_tokens = {cap}\n"));
         }
+        if let Some(window) = self.model.auto_compact_window {
+            s.push_str(&format!("auto_compact_window = {window}\n"));
+        }
         if let Some(effort) = &self.model.effort {
             if !effort.trim().is_empty() {
                 s.push_str(&format!("effort = {}\n", toml_str(effort)));
@@ -213,6 +222,7 @@ mod tests {
                 effort: None,
                 context_window: None,
                 max_output_tokens: Some(32000),
+                auto_compact_window: None,
                 models: Vec::new(),
             },
             codex: CodexConfig {

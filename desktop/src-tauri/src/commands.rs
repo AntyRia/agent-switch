@@ -112,6 +112,10 @@ pub struct ModelOut {
     /// Optional output cap in tokens (null when unset) — the relay
     /// ceiling Claude Code should respect.
     pub max_output_tokens: Option<u32>,
+    /// Auto-compact point in tokens (null when unset). Claude:
+    /// CLAUDE_CODE_AUTO_COMPACT_WINDOW; Codex: catalog
+    /// auto_compact_token_limit.
+    pub auto_compact_window: Option<u32>,
     /// Every known model id for the provider (server list merged with
     /// manual entries). Written into the codex model catalog, so this is
     /// what the TUI's /model switcher offers.
@@ -168,6 +172,9 @@ pub struct ModelIn {
     /// Optional output cap in tokens; absent/null when unset.
     #[serde(default)]
     pub max_output_tokens: Option<u32>,
+    /// Auto-compact point in tokens; absent/null when unset.
+    #[serde(default)]
+    pub auto_compact_window: Option<u32>,
     /// Every known model id (absent from older frontends → empty).
     #[serde(default)]
     pub models: Vec<String>,
@@ -267,6 +274,8 @@ pub struct SessionView {
     pub provider_type: String,
     pub cwd: Option<String>,
     pub preview: String,
+    /// CLI version recorded in the transcript (pinned for resume).
+    pub cli_version: Option<String>,
     /// Last activity, unix seconds.
     pub modified: u64,
     /// True while the owning profile still exists (resume possible).
@@ -360,6 +369,7 @@ fn profile_out(p: &Profile) -> ProfileOut {
             effort: p.model.effort.clone(),
             context_window: p.model.context_window,
             max_output_tokens: p.model.max_output_tokens,
+            auto_compact_window: p.model.auto_compact_window,
             models: p.model.models.clone(),
         },
         codex: CodexOut {
@@ -398,6 +408,7 @@ fn profile_in(p: ProfileIn) -> Profile {
                 .map(|e| e.trim().to_string()),
             context_window: p.model.context_window,
             max_output_tokens: p.model.max_output_tokens,
+            auto_compact_window: p.model.auto_compact_window,
             // Trim entries, drop empties and duplicates (order kept);
             // the stored profile should stay as clean as the input.
             models: {
@@ -554,6 +565,76 @@ pub async fn fetch_models(m: ModelsInput) -> Result<ModelsOut, String> {
     })
 }
 
+/// Fields for a no-network recommendation (catalog + optional server hint).
+#[derive(Debug, Deserialize)]
+pub struct RecommendInput {
+    #[serde(default)]
+    pub engine: String,
+    pub model: String,
+    /// Context window the server advertised (`max_model_len`), if any.
+    #[serde(default)]
+    pub server_max_len: Option<u32>,
+}
+
+/// Fields for the "detect capabilities" action. Mirrors the editor's
+/// connection inputs plus `probe` (true = send the tiny effort probes).
+#[derive(Debug, Deserialize)]
+pub struct CapabilitiesInput {
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    pub model: String,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub auth_mode: Option<String>,
+    #[serde(default)]
+    pub provider_type: String,
+    #[serde(default)]
+    pub ca_cert: Option<String>,
+    #[serde(default)]
+    pub server_max_len: Option<u32>,
+    #[serde(default)]
+    pub probe: Option<bool>,
+}
+
+/// Recommended profile fields (highest effort, full context, output ceiling
+/// and a safe auto-compact point). Pure local logic, no network.
+#[tauri::command]
+pub async fn recommend_config(
+    r: RecommendInput,
+) -> Result<agent_switch_core::capabilities::Recommendation, String> {
+    Ok(agent_switch_core::capabilities::recommend(
+        Engine::parse(&r.engine),
+        r.model.trim(),
+        r.server_max_len,
+    ))
+}
+
+/// Catalog + (optional) provider probe for the selected model.
+#[tauri::command]
+pub async fn detect_capabilities(
+    c: CapabilitiesInput,
+) -> Result<agent_switch_core::capabilities::Capabilities, String> {
+    let key = resolve_editor_key(&c.api_key, c.api_key_env.as_deref());
+    let engine = Engine::parse(&c.engine);
+    let official = c.provider_type.trim().eq_ignore_ascii_case("official");
+    let input = agent_switch_core::capabilities::ProbeInput {
+        engine,
+        base_url: &c.base_url,
+        api_key: &key,
+        model: c.model.trim(),
+        auth_mode: c.auth_mode.as_deref(),
+        official,
+        ca_cert: c.ca_cert.as_deref(),
+        server_max_len: c.server_max_len,
+    };
+    agent_switch_core::capabilities::detect(&input, c.probe.unwrap_or(true))
+        .map_err(|e| e.to_string())
+}
+
 /// The global launch settings with the caller's per-launch proxy choice
 /// applied on top:
 /// - `None` — follow the global setting (legacy behavior: proxy env only
@@ -705,6 +786,7 @@ pub async fn list_sessions() -> Result<Vec<SessionView>, String> {
                     .unwrap_or_default(),
                 cwd: s.cwd,
                 preview: s.preview,
+                cli_version: s.cli_version,
                 modified: s
                     .modified
                     .duration_since(std::time::UNIX_EPOCH)

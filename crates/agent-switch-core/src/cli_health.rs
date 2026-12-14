@@ -44,7 +44,7 @@ fn collect_output(mut child: std::process::Child, timeout: Duration) -> Result<S
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let result = stdout.take(1024 * 1024).read_to_end(&mut bytes);
+        let result = stdout.take(4 * 1024 * 1024).read_to_end(&mut bytes);
         let _ = tx.send(result.map(|_| String::from_utf8_lossy(&bytes).into_owned()));
     });
     loop {

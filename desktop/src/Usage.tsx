@@ -34,7 +34,7 @@ interface Row {
 const ZH = {
   title: "用量洞察",
   subtitle:
-    "每个会话的 token 消耗、逐轮趋势与缓存命中。客户端数字来自本地 transcript，服务端数字来自 vLLM /metrics。",
+    "Token 消耗、缓存命中与逐轮趋势。客户端来自本地记录，服务端来自 vLLM /metrics。",
   refresh: "刷新",
   loading: "正在扫描会话…",
   exportCsv: "导出 CSV",
@@ -47,7 +47,7 @@ const ZH = {
   range30: "近 30 天",
   searchPlaceholder: "搜索会话、模型、配置…",
   allProfiles: "全部配置",
-  scopeLabel: "配置范围",
+  scopeLabel: "范围",
   scopeEmptyTitle: "该配置当前没有可显示的数据",
   scopeEmptyBody: "服务可能未启动，或还没有产生请求；可以切回全部配置。",
   allEngines: "全部 CLI",
@@ -70,15 +70,26 @@ const ZH = {
   serverBadge: "SV",
   serverFallbackHint: "近 30 轮没有客户端 cache 字段，显示该配置的服务端整体命中率（vLLM /metrics）",
   trendTitle: "近 14 天趋势",
-  trendSub: "柱：处理 tokens（浅色为未命中，绿色为缓存读取）；线：命中率",
+  trendSub: "柱：处理 tokens（绿=缓存读取）；线：命中率",
+  dailyAvg: "日均",
+  peakDay: "峰值",
+  cacheTitle: "缓存健康",
+  cacheSub: "客户端命中 + 本地 vLLM 服务端",
+  clientSide: "客户端",
+  serverSide: "服务端",
+  cacheDetailsTitle: "统计口径",
+  noServerData: "当前范围没有服务端数据",
+  noData: "无数据",
+  clearFilters: "清除筛选",
+  live: "实时",
   trendLegendPrompt: "未命中",
   trendLegendCache: "缓存读取",
   trendLegendHit: "命中率",
   tableTitle: "会话用量",
-  tableSub: "按最近活动排序，点击任意一行查看逐轮明细；近 30 轮没有 cache 字段时用 SV 显示服务端整体命中率",
+  tableSub: "按最近活动排序；点击行查看逐轮明细",
   colSession: "会话",
   colModel: "模型",
-  colTokens: "累计输入 / 缓存读 / 输出",
+  colTokens: "输入 / 缓存 / 输出",
   colHit: "近 30 轮",
   colTurns: "轮次",
   colTime: "最近活动",
@@ -113,6 +124,9 @@ const ZH = {
   hitMid: "中",
   hitLow: "低",
   turnsUnit: "轮",
+  tokenIn: "输入",
+  tokenCache: "缓存",
+  tokenOut: "输出",
   clientReported: "网关已上报 cache 字段",
   gatewayNote: "客户端 cache 字段为 0，服务端命中率见右侧",
 };
@@ -122,7 +136,7 @@ type Copy = { [K in keyof typeof ZH]: string };
 const EN: Copy = {
   title: "Usage Insights",
   subtitle:
-    "Token spend, per-turn trends and cache hits for every session. Client numbers come from local transcripts; server numbers come from vLLM /metrics.",
+    "Token spend, cache hits and daily trends. Client numbers come from local records; server numbers come from vLLM /metrics.",
   refresh: "Refresh",
   loading: "Scanning sessions…",
   exportCsv: "Export CSV",
@@ -158,15 +172,26 @@ const EN: Copy = {
   serverBadge: "SV",
   serverFallbackHint: "The last 30 turns have no client cache fields; showing the profile-wide vLLM /metrics rate",
   trendTitle: "Last 14 days",
-  trendSub: "Bars: prompt tokens (pale = uncached, green = cache read); line: hit rate",
+  trendSub: "Bars: prompt tokens (green = cache read); line: hit rate",
+  dailyAvg: "Daily avg",
+  peakDay: "Peak",
+  cacheTitle: "Cache health",
+  cacheSub: "Client hits + local vLLM server",
+  clientSide: "Client",
+  serverSide: "Server",
+  cacheDetailsTitle: "How these numbers are measured",
+  noServerData: "No server data for this scope",
+  noData: "no data",
+  clearFilters: "Clear filters",
+  live: "Live",
   trendLegendPrompt: "uncached",
   trendLegendCache: "cache read",
   trendLegendHit: "hit rate",
   tableTitle: "Session usage",
-  tableSub: "Newest first — click a row for the per-turn breakdown; SV = profile-wide server rate when the last 30 turns have no cache fields",
+  tableSub: "Newest first — click a row for the per-turn breakdown",
   colSession: "Session",
   colModel: "Model",
-  colTokens: "Total input / cache read / output",
+  colTokens: "Input / cache / output",
   colHit: "Last 30 turns",
   colTurns: "Turns",
   colTime: "Last active",
@@ -201,6 +226,9 @@ const EN: Copy = {
   hitMid: "mid",
   hitLow: "low",
   turnsUnit: "turns",
+  tokenIn: "In",
+  tokenCache: "Cache",
+  tokenOut: "Out",
   clientReported: "Gateway reports cache fields",
   gatewayNote: "Client cache fields are 0 — see the server card",
 };
@@ -339,12 +367,14 @@ function StatCard({
   sub,
   icon,
   tone,
+  meter,
 }: {
   label: string;
   value: string;
   sub: string;
   icon: "tokens" | "cache" | "output" | "gauge" | "sessions";
   tone?: "high" | "mid" | "low";
+  meter?: number;
 }) {
   return (
     <div className={"usage-stat" + (tone ? " tone-" + tone : "")}>
@@ -356,6 +386,11 @@ function StatCard({
       </div>
       <div className="usage-stat-value">{value}</div>
       <div className="usage-stat-sub">{sub}</div>
+      {meter != null && (
+        <div className="usage-stat-meter" aria-hidden>
+          <i style={{ width: String(Math.max(0, Math.min(1, meter)) * 100) + "%" }} />
+        </div>
+      )}
     </div>
   );
 }
@@ -676,17 +711,27 @@ function ServerCard({
   );
 }
 
-function ServerPanel({
+function CacheHealth({
   profiles,
   scopeId,
   statsById,
   onScope,
+  totals,
   copy,
 }: {
   profiles: ProfileView[];
   scopeId: string;
   statsById: Record<string, ServerCacheStats>;
   onScope: (id: string) => void;
+  totals: {
+    prompt: number;
+    cacheRead: number;
+    input: number;
+    output: number;
+    cacheCreate: number;
+    turns: number;
+    hit: number;
+  };
   copy: Copy;
 }) {
   const local = profiles.filter(
@@ -694,64 +739,161 @@ function ServerPanel({
   );
   const selected = scopeId !== "all" ? profiles.find((p) => p.id === scopeId) : null;
   const selectedLocal = !!selected && local.some((p) => p.id === selected.id);
+  const stats = selected ? statsById[selected.id] : undefined;
+  const mix = [
+    { key: "cache", label: copy.tokenCache, value: totals.cacheRead },
+    { key: "create", label: copy.cacheWriteLabel, value: totals.cacheCreate },
+    { key: "input", label: copy.tokenIn, value: totals.input },
+    { key: "output", label: copy.tokenOut, value: totals.output },
+  ];
+  const mixTotal = Math.max(
+    1,
+    mix.reduce((sum, item) => sum + item.value, 0),
+  );
 
-  if (selected && selectedLocal) {
-    return <ServerCard profiles={profiles} profileId={selected.id} copy={copy} />;
-  }
-  if (selected && !selectedLocal) {
-    return (
-      <section className="usage-card usage-server-card">
-        <div className="usage-card-head">
-          <div>
-            <h3>{copy.serverTitle}</h3>
-            <p>{copy.serverSub}</p>
-          </div>
-        </div>
-        <p className="usage-empty-inline">{copy.serverLocalOnly}</p>
-      </section>
-    );
-  }
   return (
-    <section className="usage-card usage-server-card">
+    <section className="usage-card usage-cache-card">
       <div className="usage-card-head">
         <div>
-          <h3>{copy.serverTitle}</h3>
-          <p>{copy.serverSub}</p>
+          <h3>{copy.cacheTitle}</h3>
+          <p>{copy.cacheSub}</p>
+        </div>
+        <span className="usage-live">
+          <i />
+          {copy.live}
+        </span>
+      </div>
+
+      <div className="usage-cache-client">
+        <Ring
+          value={totals.hit}
+          size={92}
+          stroke={9}
+          color={hitColor(totals.hit)}
+          label={copy.clientSide}
+        />
+        <div className="usage-cache-facts">
+          <div>
+            <span>{copy.statCacheRead}</span>
+            <strong>{fmtTokens(totals.cacheRead)}</strong>
+          </div>
+          <div>
+            <span>{copy.inputLabel}</span>
+            <strong>{fmtTokens(totals.input)}</strong>
+          </div>
+          <div>
+            <span>{copy.cumulativeHit}</span>
+            <strong>{fmtPercent(totals.hit)}</strong>
+          </div>
         </div>
       </div>
-      {local.length === 0 ? (
-        <p className="usage-empty-inline">{copy.serverNoProfile}</p>
-      ) : (
-        <div className="usage-server-list">
-          {local.map((p) => {
-            const s = statsById[p.id];
-            const tone = s?.ok ? hitTone(s.hit_rate) : "unreported";
-            return (
-              <button
-                key={p.id}
-                type="button"
-                className="usage-server-row"
-                onClick={() => onScope(p.id)}
-                title={copy.serverRowHint}
-              >
-                <span className="usage-server-name">{p.name}</span>
-                <span className={"usage-server-rate " + tone}>
-                  {s?.ok ? fmtPercent(s.hit_rate) : "—"}
-                </span>
-                <span className="usage-server-meta">
-                  {s?.ok
-                    ? s.generation_throughput == null
-                      ? copy.sampling
-                      : fmtRate(s.generation_throughput) + " tok/s"
-                    : copy.loading}
-                </span>
-              </button>
-            );
-          })}
+
+      <div className="usage-cache-mix">
+        <div className="usage-cache-mix-bar">
+          {mix.map((item) =>
+            item.value > 0 ? (
+              <i
+                key={item.key}
+                className={item.key}
+                style={{ width: (item.value / mixTotal) * 100 + "%" }}
+                title={item.label + ": " + fmtTokens(item.value)}
+              />
+            ) : null,
+          )}
         </div>
-      )}
-      <p className="usage-server-hint">{copy.serverListHint}</p>
-      <p className="usage-server-scope-note">{copy.serverScopeNote}</p>
+        <div className="usage-cache-mix-legend">
+          {mix.map((item) => (
+            <span key={item.key}>
+              <i className={item.key} />
+              {item.label}
+              <b>{fmtTokens(item.value)}</b>
+            </span>
+          ))}
+        </div>
+      </div>
+
+      <div className="usage-cache-server">
+        <div className="usage-cache-server-head">
+          <span>{copy.serverSide}</span>
+          <small>{selectedLocal ? selected?.name : "vLLM /metrics"}</small>
+        </div>
+
+        {selectedLocal ? (
+          stats?.ok ? (
+            <div className="usage-cache-server-stats">
+              <div>
+                <span>{copy.serverHits}</span>
+                <strong>{fmtPercent(stats.hit_rate)}</strong>
+                <small>
+                  {fmtTokens(stats.hits)} / {fmtTokens(stats.queries)}
+                </small>
+              </div>
+              <div>
+                <span>{copy.serverKv}</span>
+                <strong>{fmtPercent(stats.kv_usage)}</strong>
+                <small>
+                  {stats.running} {copy.serverRunning}
+                </small>
+              </div>
+              <div>
+                <span>{copy.genThroughput}</span>
+                <strong>
+                  {stats.generation_throughput == null
+                    ? copy.sampling
+                    : fmtRate(stats.generation_throughput) + " tok/s"}
+                </strong>
+                <small>{copy.avgSinceStart}</small>
+              </div>
+              <div>
+                <span>{copy.ttft}</span>
+                <strong>{fmtMs(stats.ttft_ms)}</strong>
+                <small>{copy.itl} {fmtMs(stats.itl_ms)}</small>
+              </div>
+            </div>
+          ) : (
+            <p className="usage-empty-inline">
+              {stats ? copy.serverDown : copy.noServerData}
+            </p>
+          )
+        ) : selected ? (
+          <p className="usage-empty-inline">{copy.serverLocalOnly}</p>
+        ) : local.length === 0 ? (
+          <p className="usage-empty-inline">{copy.serverNoProfile}</p>
+        ) : (
+          <div className="usage-server-list">
+            {local.map((p) => {
+              const s = statsById[p.id];
+              const tone = s?.ok ? hitTone(s.hit_rate) : "unreported";
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  className="usage-server-row"
+                  onClick={() => onScope(p.id)}
+                  title={copy.serverRowHint}
+                >
+                  <span className="usage-server-name">{p.name}</span>
+                  <span className={"usage-server-rate " + tone}>
+                    {s?.ok ? fmtPercent(s.hit_rate) : "—"}
+                  </span>
+                  <span className="usage-server-meta">
+                    {s?.ok
+                      ? s.generation_throughput == null
+                        ? copy.sampling
+                        : fmtRate(s.generation_throughput) + " tok/s"
+                      : copy.noData}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <details className="usage-cache-note">
+        <summary>{copy.cacheDetailsTitle}</summary>
+        <p>{copy.serverScopeNote}</p>
+      </details>
     </section>
   );
 }
@@ -1143,10 +1285,26 @@ export default function UsagePage({ profiles }: Props) {
   }, [rows]);
 
   const showGatewayBanner = filtered.length > 0 && totals.cacheRead === 0;
-  const scopeName =
-    scopeProfileId === "all"
-      ? copy.allProfiles
-      : profiles.find((p) => p.id === scopeProfileId)?.name ?? scopeProfileId;
+  const trendSummary = useMemo(() => {
+    let sum = 0;
+    let peak = days[0] ?? { label: "—", prompt: 0 };
+    for (const day of days) {
+      sum += day.prompt;
+      if (day.prompt > peak.prompt) peak = day;
+    }
+    return { avg: days.length > 0 ? sum / days.length : 0, peak };
+  }, [days]);
+  const filtersActive =
+    scopeProfileId !== "all" ||
+    engineFilter !== "all" ||
+    range !== "all" ||
+    search.trim() !== "";
+  const clearFilters = () => {
+    setScopeProfileId("all");
+    setEngineFilter("all");
+    setRange("all");
+    setSearch("");
+  };
 
   return (
     <div className="usage-page">
@@ -1156,7 +1314,7 @@ export default function UsagePage({ profiles }: Props) {
           <h1>{copy.title}</h1>
           <p className="usage-subtitle">{copy.subtitle}</p>
         </div>
-        <div className="usage-actions">
+        <div className="usage-toolbar">
           <label className="usage-scope">
             <span>{copy.scopeLabel}</span>
             <select
@@ -1172,15 +1330,6 @@ export default function UsagePage({ profiles }: Props) {
               ))}
             </select>
           </label>
-          {scopeProfileId !== "all" && (
-            <button
-              type="button"
-              className="btn secondary small"
-              onClick={() => setScopeProfileId("all")}
-            >
-              {copy.allProfiles}
-            </button>
-          )}
           <div className="usage-range" role="group">
             {(["all", "7d", "30d"] as const).map((r) => (
               <button
@@ -1242,14 +1391,28 @@ export default function UsagePage({ profiles }: Props) {
         <StatCard
           label={copy.statPrompt}
           value={fmtTokens(totals.prompt)}
-          sub={copy.statPromptSub}
+          sub={`${copy.inputLabel} ${fmtTokens(totals.input)} · ${copy.statCacheRead} ${fmtTokens(totals.cacheRead)}`}
           icon="tokens"
+        />
+        <StatCard
+          label={copy.statHit}
+          value={fmtPercent(totals.hit)}
+          sub={`${copy.statCacheRead} ${fmtTokens(totals.cacheRead)}`}
+          icon="gauge"
+          tone={hitTone(totals.hit)}
+          meter={totals.hit}
         />
         <StatCard
           label={copy.statOutput}
           value={fmtTokens(totals.output)}
           sub={copy.statOutputSub}
           icon="output"
+        />
+        <StatCard
+          label={copy.statSessions}
+          value={String(filtered.length)}
+          sub={`${totals.turns} ${copy.turnsUnit}`}
+          icon="sessions"
         />
       </div>
 
@@ -1275,14 +1438,26 @@ export default function UsagePage({ profiles }: Props) {
               </span>
             </div>
           </div>
+          <div className="usage-chart-facts">
+            <span>
+              <em>{copy.dailyAvg}</em>
+              <strong>{fmtTokens(trendSummary.avg)}</strong>
+            </span>
+            <span>
+              <em>{copy.peakDay}</em>
+              <strong>{trendSummary.peak.label}</strong>
+              <small>{fmtTokens(trendSummary.peak.prompt)}</small>
+            </span>
+          </div>
           <TrendChart days={days} />
         </section>
 
-        <ServerPanel
+        <CacheHealth
           profiles={scopeOptions}
           scopeId={scopeProfileId}
           statsById={serverByProfile}
           onScope={setScopeProfileId}
+          totals={totals}
           copy={copy}
         />
       </div>
@@ -1290,13 +1465,13 @@ export default function UsagePage({ profiles }: Props) {
       <section className="usage-card usage-table-card">
         <div className="usage-card-head usage-table-head">
           <div>
-            <h3>{copy.tableTitle}</h3>
+            <div className="usage-table-title">
+              <h3>{copy.tableTitle}</h3>
+              <span className="usage-count">{filtered.length}</span>
+            </div>
             <p>{copy.tableSub}</p>
           </div>
           <div className="usage-filters">
-            <span className="usage-scope-chip">
-              {copy.scopeLabel}: {scopeName}
-            </span>
             <input
               className="usage-search"
               placeholder={copy.searchPlaceholder}
@@ -1312,6 +1487,11 @@ export default function UsagePage({ profiles }: Props) {
               <option value="claude">Claude</option>
               <option value="codex">Codex</option>
             </select>
+            {filtersActive && (
+              <button type="button" className="usage-clear" onClick={clearFilters}>
+                {copy.clearFilters}
+              </button>
+            )}
           </div>
         </div>
 
@@ -1394,12 +1574,20 @@ export default function UsagePage({ profiles }: Props) {
                         </span>
                       </td>
                       <td className="num">
-                        <span className="usage-token-main">{fmtTokens(u.input_tokens)}</span>
-                        <span className="usage-token-cache">
-                          {" "}
-                          / {fmtTokens(u.cache_read_tokens)} /{" "}
-                        </span>
-                        <span>{fmtTokens(u.output_tokens)}</span>
+                        <div className="usage-token-trio">
+                          <span>
+                            <em>{copy.tokenIn}</em>
+                            <b>{fmtTokens(u.input_tokens)}</b>
+                          </span>
+                          <span>
+                            <em>{copy.tokenCache}</em>
+                            <b>{fmtTokens(u.cache_read_tokens)}</b>
+                          </span>
+                          <span>
+                            <em>{copy.tokenOut}</em>
+                            <b>{fmtTokens(u.output_tokens)}</b>
+                          </span>
+                        </div>
                       </td>
                       <td>
                         <span

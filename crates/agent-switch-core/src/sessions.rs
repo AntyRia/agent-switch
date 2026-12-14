@@ -6,7 +6,7 @@
 //! an unknown shape still yields a session row (id from the file name,
 //! mtime for ordering) with best-effort cwd/preview fields.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::time::Duration;
@@ -35,6 +35,10 @@ pub struct Session {
     pub cwd: Option<String>,
     /// First user message, flattened and truncated (best effort).
     pub preview: String,
+    /// CLI version that wrote this transcript (`version` in Claude JSONL,
+    /// `payload.cli_version` in Codex rollouts). Used to resume a session on
+    /// the CLI snapshot it was created with; None for very old transcripts.
+    pub cli_version: Option<String>,
     /// Last activity (file mtime).
     pub modified: SystemTime,
 }
@@ -58,6 +62,15 @@ const PREVIEW_CAP: usize = 120;
 /// Below this many transcripts the per-file work is so small that spawning
 /// threads costs more than it saves, so we parse serially.
 const PARALLEL_PARSE_MIN: usize = 8;
+
+/// Stable discriminator for de-duplication keys.
+fn engine_key(engine: Engine) -> u8 {
+    if engine == Engine::Claude {
+        0
+    } else {
+        1
+    }
+}
 
 /// All sessions across every per-profile home (`rt/<home>`), newest first.
 ///
@@ -100,6 +113,13 @@ pub fn list_sessions(store: &ProfileStore) -> Result<Vec<Session>> {
         })
     };
     out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    // Codex writes a NEW rollout file on every resume but keeps the SAME
+    // session id (`session_meta.payload.id`) and copies the full history into
+    // the new file. Listing one row per file made the pool show several rows
+    // that all resumed the same conversation. Keep only the newest file for
+    // a `(profile, engine, session id)` — it is the complete snapshot.
+    let mut seen: HashSet<(String, u8, String)> = HashSet::new();
+    out.retain(|s| seen.insert((s.profile_id.clone(), engine_key(s.engine), s.session_id.clone())));
     Ok(out)
 }
 
@@ -113,19 +133,34 @@ pub fn list_sessions(store: &ProfileStore) -> Result<Vec<Session>> {
 /// requested id (a rare content-derived-id mismatch) we fall back to the full
 /// scan so the answer is identical to what the pool itself lists.
 pub fn find_session(store: &ProfileStore, session_id: &str) -> Result<Session> {
+    // Several Codex rollout snapshots can carry the same session id (one per
+    // resume). The newest snapshot is the complete conversation, so return
+    // that one — never an older file that merely happens to be scanned first.
+    let mut newest: Option<Session> = None;
     for (path, engine, profile_id, home) in session_file_entries(store)? {
+        let stem = file_stem(&path);
         let name_matches = match engine {
-            Engine::Claude => file_stem(&path) == session_id,
-            Engine::Codex => rollout_session_id(&file_stem(&path)) == session_id,
+            Engine::Claude => stem == session_id,
+            // The root id appears either at the end of the first rollout or
+            // before the `_<new-id>` suffix Codex appends on resume.
+            Engine::Codex => stem == session_id || stem.contains(session_id),
         };
         if !name_matches {
             continue;
         }
         if let Some(s) = session_from_file(&path, engine, &profile_id, &home) {
-            if s.session_id == session_id {
-                return Ok(s);
+            if s.session_id == session_id
+                && newest
+                    .as_ref()
+                    .map(|best| s.modified > best.modified)
+                    .unwrap_or(true)
+            {
+                newest = Some(s);
             }
         }
+    }
+    if let Some(session) = newest {
+        return Ok(session);
     }
     for s in list_sessions(store)? {
         if s.session_id == session_id {
@@ -188,9 +223,7 @@ pub(crate) fn session_file_entries(
             id_by_dir_name.insert(crate::runtime::compact_home_name(&p.id), p.id);
         }
     }
-    let engine_key = |e: Engine| if e == Engine::Claude { 0u8 } else { 1u8 };
-    let mut seen: std::collections::HashSet<(String, u8, String)> =
-        std::collections::HashSet::new();
+    let mut seen: HashSet<(String, u8, String)> = HashSet::new();
     for root in store.pool_roots() {
         if !root.is_dir() {
             continue;
@@ -477,6 +510,7 @@ pub fn delete_session(store: &ProfileStore, session_id: &str) -> Result<usize> {
                         // `-{id}` suffix directly.
                         Engine::Codex => {
                             stem == session_id
+                                || stem.contains(session_id)
                                 || stem.ends_with(&format!("-{session_id}"))
                                 || rollout_session_id(&stem) == session_id
                         }
@@ -513,6 +547,7 @@ pub fn delete_session(store: &ProfileStore, session_id: &str) -> Result<usize> {
 pub fn clear_unpinned_sessions(store: &ProfileStore) -> Result<usize> {
     let meta = load_meta(store);
     let activity = session_activities(store);
+    let open_ids = activity.open_ids();
     let keep: std::collections::HashSet<&str> = meta.pinned.iter().map(|s| s.as_str()).collect();
 
     let _ = store.ensure_runtime_root();
@@ -537,14 +572,25 @@ pub fn clear_unpinned_sessions(store: &ProfileStore) -> Result<usize> {
                     Engine::Codex => session_files_codex(&home),
                 };
                 for path in files {
-                    let id = match engine {
-                        // Claude transcripts are named exactly `<id>.jsonl`.
-                        Engine::Claude => file_stem(&path),
-                        Engine::Codex => rollout_session_id(&file_stem(&path)),
+                    let stem = file_stem(&path);
+                    // A Codex resume snapshot contains the root id before its
+                    // `_<new-id>` suffix; protect every snapshot belonging to
+                    // a pinned or currently-open session, not just the file
+                    // whose trailing id happens to match.
+                    let protected = |id: &str| match engine {
+                        Engine::Claude => stem == id,
+                        Engine::Codex => stem.contains(id),
                     };
-                    if keep.contains(id.as_str()) || activity.get(&id).is_open() {
+                    if keep.iter().any(|id| protected(id))
+                        || open_ids.iter().any(|id| protected(id))
+                    {
                         continue;
                     }
+                    let id = match engine {
+                        // Claude transcripts are named exactly `<id>.jsonl`.
+                        Engine::Claude => stem,
+                        Engine::Codex => rollout_session_id(&stem),
+                    };
                     if let Err(e) = std::fs::remove_file(&path) {
                         failed += 1;
                         crate::logging::warn(&format!(
@@ -639,6 +685,7 @@ fn parse_claude_session(path: &Path) -> Option<Session> {
     let mut session_id = fallback_id.clone();
     let mut cwd: Option<String> = None;
     let mut preview = String::new();
+    let mut cli_version: Option<String> = None;
     if let Ok(file) = std::fs::File::open(path) {
         use std::io::BufRead;
         for line in std::io::BufReader::new(file).lines().take(MAX_LINES) {
@@ -646,6 +693,13 @@ fn parse_claude_session(path: &Path) -> Option<Session> {
             let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else {
                 continue;
             };
+            if cli_version.is_none() {
+                if let Some(version) = v.get("version").and_then(|x| x.as_str()) {
+                    if version.chars().any(|c| c.is_ascii_digit()) {
+                        cli_version = Some(version.to_string());
+                    }
+                }
+            }
             if session_id == fallback_id {
                 if let Some(sid) = v.get("sessionId").and_then(|x| x.as_str()) {
                     if !sid.is_empty() {
@@ -674,6 +728,7 @@ fn parse_claude_session(path: &Path) -> Option<Session> {
         engine: Engine::Claude,
         cwd,
         preview,
+        cli_version,
         // Filled in by `session_from_file`, which knows the home dir.
         home: PathBuf::new(),
         modified: SystemTime::UNIX_EPOCH,
@@ -690,6 +745,7 @@ fn parse_codex_session(path: &Path) -> Option<Session> {
     let mut session_id = fallback_id.clone();
     let mut cwd: Option<String> = None;
     let mut preview = String::new();
+    let mut cli_version: Option<String> = None;
     if let Ok(file) = std::fs::File::open(path) {
         use std::io::BufRead;
         for line in std::io::BufReader::new(file).lines().take(MAX_LINES) {
@@ -700,6 +756,13 @@ fn parse_codex_session(path: &Path) -> Option<Session> {
             match v.get("type").and_then(|x| x.as_str()) {
                 Some("session_meta") => {
                     let p = v.get("payload");
+                    if let Some(version) =
+                        p.and_then(|p| p.get("cli_version")).and_then(|x| x.as_str())
+                    {
+                        if version.chars().any(|c| c.is_ascii_digit()) {
+                            cli_version = Some(version.to_string());
+                        }
+                    }
                     if let Some(id) = p.and_then(|p| p.get("id")).and_then(|x| x.as_str()) {
                         if !id.is_empty() {
                             session_id = id.to_string();
@@ -737,6 +800,7 @@ fn parse_codex_session(path: &Path) -> Option<Session> {
         engine: Engine::Codex,
         cwd,
         preview,
+        cli_version,
         // Filled in by `session_from_file`, which knows the home dir.
         home: PathBuf::new(),
         modified: SystemTime::UNIX_EPOCH,
@@ -932,6 +996,52 @@ mod tests {
     }
 
     #[test]
+    fn codex_resume_snapshots_collapse_to_newest_and_delete_together() {
+        let root = temp_root();
+        let store = ProfileStore { root: root.clone() };
+        let dir = store
+            .runtime_dir()
+            .join("gptprof")
+            .join(".codex")
+            .join("sessions")
+            .join("2026")
+            .join("12")
+            .join("08");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = "01a20c91-5421-7ab0-a8d6-f6864ea45842";
+        let write = |name: &str, preview: &str| {
+            let body = format!(
+                "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"cwd\":\"/w\"}}}}\n{{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"{preview}\"}}]}}}}"
+            );
+            std::fs::write(dir.join(name), body).unwrap();
+        };
+        // The first rollout plus the snapshot Codex writes when the user
+        // resumes; both carry the same session id.
+        write(&format!("rollout-2026-12-01T10-00-00-{id}.jsonl"), "old");
+        std::thread::sleep(Duration::from_millis(40));
+        write(
+            &format!("rollout-2026-12-01T11-00-00-{id}_11111111-2222-3333-4444-555555555555.jsonl"),
+            "newest",
+        );
+
+        let sessions = list_sessions(&store).unwrap();
+        assert_eq!(sessions.len(), 1, "one row per conversation id");
+        assert_eq!(sessions[0].session_id, id);
+        assert_eq!(sessions[0].preview, "newest", "newest snapshot wins");
+        assert_eq!(
+            find_session(&store, id).unwrap().preview,
+            "newest",
+            "resume/rename target the newest snapshot"
+        );
+
+        // Deleting the row must remove every snapshot, otherwise the next
+        // pool scan resurrects the same conversation.
+        assert_eq!(delete_session(&store, id).unwrap(), 2);
+        assert!(find_session(&store, id).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn unknown_shapes_still_listed() {
         let root = temp_root();
         let store = ProfileStore { root: root.clone() };
@@ -991,6 +1101,7 @@ mod tests {
                 effort: None,
                 context_window: None,
                 max_output_tokens: None,
+                auto_compact_window: None,
                 models: Vec::new(),
             },
             codex: crate::profile::CodexConfig {
@@ -1037,6 +1148,7 @@ mod tests {
                 effort: None,
                 context_window: None,
                 max_output_tokens: None,
+                auto_compact_window: None,
                 models: Vec::new(),
             },
             codex: crate::profile::CodexConfig {
@@ -1305,6 +1417,36 @@ mod tests {
         assert!(!open_lock_path(&store, &id).exists());
         let _ = child.kill();
         let _ = child.wait();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn claude_transcript_records_the_cli_version() {
+        let root = temp_root();
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("s.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"user\",\"sessionId\":\"s1\",\"version\":\"2.1.346\"}\n",
+        )
+        .unwrap();
+        let session = parse_claude_session(&path).unwrap();
+        assert_eq!(session.cli_version.as_deref(), Some("2.1.346"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn codex_rollout_records_the_cli_version() {
+        let root = temp_root();
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("rollout-2026-01-01T00-00-00-c1.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"c1\",\"cli_version\":\"0.170.0\"}}\n",
+        )
+        .unwrap();
+        let session = parse_codex_session(&path).unwrap();
+        assert_eq!(session.cli_version.as_deref(), Some("0.170.0"));
         let _ = std::fs::remove_dir_all(root);
     }
 }

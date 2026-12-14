@@ -8,8 +8,11 @@ pub fn find_claude() -> Result<PathBuf> {
     crate::resolve::resolve_binary("claude").ok_or(Error::ClaudeNotFound)
 }
 
-/// `claude --version`, first line of output (None when claude is missing).
+/// `claude --version` from the managed snapshot when one exists, otherwise
+/// the live install. Deliberately non-adopting: the About/status probe must
+/// stay cheap at app startup (the first profile launch adopts the snapshot).
 pub fn claude_version() -> Option<String> {
-    let path = find_claude().ok()?;
+    let path = crate::cli_manager::current(crate::engine::Engine::Claude)
+        .or_else(|| find_claude().ok())?;
     crate::cli_health::version(crate::engine::Engine::Claude, &path).ok()
 }

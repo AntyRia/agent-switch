@@ -2,8 +2,13 @@
 //! Codex/Claude runtimes and the launcher. Both the CLI and the GUI build
 //! on this crate so they always share the same profile files and behavior.
 
+// The generated Codex model catalog is one large `serde_json::json!` literal.
+#![recursion_limit = "256"]
+
+pub mod capabilities;
 pub mod claude;
 pub mod cli_health;
+pub mod cli_manager;
 pub mod codex;
 pub mod engine;
 pub mod error;

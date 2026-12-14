@@ -1,4 +1,8 @@
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::profile::Profile;
@@ -13,9 +17,123 @@ const STANDARD_BASE_INSTRUCTIONS: &str = include_str!("codex_prompt.txt");
 /// same window Codex falls back to for unknown models.
 const DEFAULT_CONTEXT_WINDOW: u32 = 272_000;
 
-/// Reasoning-effort values the generated model catalog advertises (and the
-/// only values a profile may pin through `[model] effort`).
-const EFFORT_LADDER: [&str; 7] = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
+/// Reasoning-effort values a profile may pin through `[model] effort`.
+const EFFORT_LADDER: [&str; 8] = [
+    "none",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "persistent",
+    "max",
+    "ultra",
+];
+
+/// One reasoning level exactly as Codex's own model catalog describes it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogReasoningLevel {
+    pub effort: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// One entry of `codex debug models` (only the fields Agent Switch uses).
+#[derive(Debug, Clone, Deserialize)]
+pub struct CatalogModel {
+    pub slug: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub context_window: Option<u32>,
+    #[serde(default)]
+    pub max_context_window: Option<u32>,
+    #[serde(default)]
+    pub effective_context_window_percent: Option<u32>,
+    #[serde(default)]
+    pub default_reasoning_level: Option<String>,
+    #[serde(default)]
+    pub supported_reasoning_levels: Vec<CatalogReasoningLevel>,
+    #[serde(default)]
+    pub multi_agent_reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub multi_agent_version: Option<String>,
+}
+
+/// The CLI's raw model catalog, read once per process from
+/// `codex debug models`. This is the authoritative source for per-model
+/// reasoning levels (including `persistent`), context windows and defaults;
+/// guessing them from an API probe is how the editor previously offered the
+/// wrong ladder.
+static CLI_CATALOG: OnceLock<Option<Vec<CatalogModel>>> = OnceLock::new();
+
+pub fn cli_catalog() -> Option<&'static [CatalogModel]> {
+    CLI_CATALOG.get_or_init(load_cli_catalog).as_deref()
+}
+
+fn load_cli_catalog() -> Option<Vec<CatalogModel>> {
+    // Unit tests must stay offline and independent of the installed CLI.
+    if cfg!(test) {
+        return None;
+    }
+    let binary = crate::cli_manager::binary_for(crate::engine::Engine::Codex, None).ok()?;
+    // An empty CODEX_HOME makes `debug models` dump the CLI's built-in
+    // catalog instead of whatever config the caller's environment carries.
+    let home = crate::profile_store::config_root().join("cli-catalog-home");
+    let _ = std::fs::create_dir_all(&home);
+    let mut command = crate::cli_health::command(&binary);
+    command
+        .env("CODEX_HOME", &home)
+        .args(["debug", "models"]);
+    let output = crate::cli_health::output(command, Duration::from_secs(30)).ok()?;
+    let start = output.find('{')?;
+    let value: serde_json::Value = serde_json::from_str(&output[start..]).ok()?;
+    let models = value.get("models")?.as_array()?;
+    let parsed: Vec<CatalogModel> = models
+        .iter()
+        .filter_map(|model| serde_json::from_value(model.clone()).ok())
+        .collect();
+    if parsed.is_empty() {
+        None
+    } else {
+        Some(parsed)
+    }
+}
+
+/// The CLI's entry for `model`, matched case-insensitively.
+pub fn catalog_model(model: &str) -> Option<&'static CatalogModel> {
+    let wanted = model.trim();
+    cli_catalog()?
+        .iter()
+        .find(|entry| entry.slug.eq_ignore_ascii_case(wanted))
+}
+
+/// Fallback ladder for models the CLI does not know: the stock GPT ladder
+/// (including `persistent`, which current Codex exposes).
+fn fallback_reasoning_levels() -> Vec<CatalogReasoningLevel> {
+    [
+        ("low", "Fast responses with lighter reasoning"),
+        (
+            "medium",
+            "Balances speed and reasoning depth for everyday tasks",
+        ),
+        ("high", "Greater reasoning depth for complex problems"),
+        ("xhigh", "Extra high reasoning depth for complex problems"),
+        ("persistent", "Keep working on long-running tasks"),
+        ("max", "Maximum reasoning depth for the hardest problems"),
+        (
+            "ultra",
+            "Maximum reasoning with automatic task delegation",
+        ),
+    ]
+    .into_iter()
+    .map(|(effort, description)| CatalogReasoningLevel {
+        effort: effort.to_string(),
+        description: description.to_string(),
+    })
+    .collect()
+}
 
 /// The `model_reasoning_effort = "..."` line for a profile that pins an
 /// effort, or an empty string when it does not (or pins an unknown value).
@@ -259,31 +377,43 @@ pub fn profile_model_ids(p: &Profile) -> Vec<String> {
 ///   GPT-5.6 entries use code-mode values that would change the tool
 ///   protocol on third-party servers.
 pub fn render_model_catalog(p: &Profile) -> String {
-    let window = p.model.context_window.unwrap_or(DEFAULT_CONTEXT_WINDOW);
     let entries: Vec<serde_json::Value> = profile_model_ids(p)
         .iter()
         .filter(|m| !m.starts_with("codex-auto-"))
         .map(|model| {
+            let cli = catalog_model(model);
+            let window = p
+                .model
+                .context_window
+                .or_else(|| cli.and_then(|c| c.max_context_window))
+                .or_else(|| cli.and_then(|c| c.context_window))
+                .unwrap_or(DEFAULT_CONTEXT_WINDOW);
+            let max_window = cli.and_then(|c| c.max_context_window).unwrap_or(window);
+            let default_level = cli
+                .and_then(|c| c.default_reasoning_level.clone())
+                .unwrap_or_else(|| "low".to_string());
+            let levels = cli
+                .map(|c| c.supported_reasoning_levels.clone())
+                .filter(|levels| !levels.is_empty())
+                .unwrap_or_else(fallback_reasoning_levels);
+            let effective_percent = cli
+                .and_then(|c| c.effective_context_window_percent)
+                .unwrap_or(95);
+            let display_name = cli
+                .and_then(|c| c.display_name.clone())
+                .unwrap_or_else(|| model.clone());
+            let description = cli
+                .and_then(|c| c.description.clone())
+                .unwrap_or_else(|| "Profile model managed by Agent Switch.".to_string());
+            let multi_agent_effort = cli.and_then(|c| c.multi_agent_reasoning_effort.clone());
+            let multi_agent_version = cli.and_then(|c| c.multi_agent_version.clone());
             serde_json::json!({
                 "slug": model,
-                "display_name": model,
-                "description": "Profile model managed by Agent Switch.",
+                "display_name": display_name,
+                "description": description,
                 "base_instructions": STANDARD_BASE_INSTRUCTIONS,
-                "default_reasoning_level": "none",
-                // The stock GPT ladder (wording copied from Codex's
-                // built-in catalog, verified against 0.166.0) plus
-                // `none` — non-reasoning relay models (and users who
-                // want the fastest/cheapest path) need an explicit off
-                // switch, and the profile default stays `none`.
-                "supported_reasoning_levels": [
-                    { "effort": "none", "description": "No extended reasoning — fastest and cheapest" },
-                    { "effort": "low", "description": "Fast responses with lighter reasoning" },
-                    { "effort": "medium", "description": "Balances speed and reasoning depth for everyday tasks" },
-                    { "effort": "high", "description": "Greater reasoning depth for complex problems" },
-                    { "effort": "xhigh", "description": "Extra high reasoning depth for complex problems" },
-                    { "effort": "max", "description": "Maximum reasoning depth for the hardest problems" },
-                    { "effort": "ultra", "description": "Maximum reasoning with automatic task delegation" }
-                ],
+                "default_reasoning_level": default_level,
+                "supported_reasoning_levels": levels,
                 "shell_type": "shell_command",
                 "visibility": "list",
                 "supported_in_api": true,
@@ -304,9 +434,9 @@ pub fn render_model_catalog(p: &Profile) -> String {
                 "truncation_policy": { "mode": "tokens", "limit": 10000 },
                 "supports_image_detail_original": false,
                 "context_window": window,
-                "max_context_window": window,
+                "max_context_window": max_window,
                 "comp_hash": null,
-                "effective_context_window_percent": 95,
+                "effective_context_window_percent": effective_percent,
                 "experimental_supported_tools": [],
                 "input_modalities": ["text"],
                 "supports_search_tool": false,
@@ -314,10 +444,11 @@ pub fn render_model_catalog(p: &Profile) -> String {
                 "node_repl_auto_review_required": false,
                 "node_repl_disabled": false,
                 "tool_mode": null,
-                "multi_agent_version": null,
+                "multi_agent_version": multi_agent_version,
+                "multi_agent_reasoning_effort": multi_agent_effort,
                 "prefer_websockets": false,
                 "auto_review_model_override": null,
-                "auto_compact_token_limit": null,
+                "auto_compact_token_limit": p.model.auto_compact_window,
                 "supports_reasoning_summaries": false
             })
         })
@@ -346,9 +477,12 @@ pub fn needs_cmd_wrap(path: &Path) -> bool {
             .unwrap_or(false)
 }
 
-/// `codex --version`, first line of output (None when codex is missing).
+/// `codex --version` from the managed snapshot when one exists, otherwise
+/// the live install. Deliberately non-adopting: the About/status probe must
+/// stay cheap at app startup (the first profile launch adopts the snapshot).
 pub fn codex_version() -> Option<String> {
-    let path = find_codex().ok()?;
+    let path = crate::cli_manager::current(crate::engine::Engine::Codex)
+        .or_else(|| find_codex().ok())?;
     crate::cli_health::version(crate::engine::Engine::Codex, &path).ok()
 }
 
@@ -375,6 +509,7 @@ mod tests {
                 effort: None,
                 context_window: None,
                 max_output_tokens: None,
+                auto_compact_window: None,
                 models: Vec::new(),
             },
             codex: CodexConfig {
@@ -599,11 +734,9 @@ trust_level = "trusted"
         // No code-mode tooling for third-party servers.
         assert_eq!(entry["tool_mode"], serde_json::json!(null));
         assert_eq!(entry["use_responses_lite"], serde_json::json!(false));
-        // The profile default stays `none` (a relay that does not speak
-        // the `reasoning` parameter keeps working), and the full ladder
-        // is offered so the TUI /model picker lets the user choose the
-        // model strength.
-        assert_eq!(entry["default_reasoning_level"], "none");
+        // The fallback catalog mirrors Codex's stock GPT ladder (including
+        // `persistent`) and defaults to `low`, like the CLI's own catalog.
+        assert_eq!(entry["default_reasoning_level"], "low");
         let levels = entry["supported_reasoning_levels"]
             .as_array()
             .unwrap()
@@ -612,7 +745,7 @@ trust_level = "trusted"
             .collect::<Vec<_>>();
         assert_eq!(
             levels,
-            vec!["none", "low", "medium", "high", "xhigh", "max", "ultra"]
+            vec!["low", "medium", "high", "xhigh", "persistent", "max", "ultra"]
         );
     }
 

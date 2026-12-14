@@ -50,6 +50,9 @@ export interface Profile {
     /** Claude only: output cap in tokens (CLAUDE_CODE_MAX_OUTPUT_TOKENS);
      *  null = the CLI's default. Set it to a relay's response ceiling. */
     max_output_tokens: number | null;
+    /** Auto-compact point in tokens (CLAUDE_CODE_AUTO_COMPACT_WINDOW /
+     *  codex auto_compact_token_limit); null = CLI default. */
+    auto_compact_window: number | null;
     /** Every known model id for the provider. Strictly synced from the
      *  server on every new codex launch (models the upstream no longer
      *  serves are removed, new ones added, the default model always kept)
@@ -84,6 +87,42 @@ export interface LaunchResult {
   warning: string | null;
 }
 
+/** One selectable reasoning level with its CLI description. */
+export interface EffortOption {
+  value: string;
+  label: string;
+  description: string;
+}
+
+/** Catalog + probe result for one model. */
+export interface ModelCapabilities {
+  model: string;
+  /** Candidate effort values (highest last). */
+  effort_levels: string[];
+  /** Display options for the effort picker. */
+  effort_options: EffortOption[];
+  /** Highest supported value (catalog or provider-confirmed). */
+  recommended_effort: string | null;
+  /** True when the provider itself confirmed the ladder. */
+  effort_verified: boolean;
+  context_window: number | null;
+  max_output_tokens: number | null;
+  auto_compact_window: number | null;
+  /** "catalog" | "catalog+server" | "catalog+probe" | "cli". */
+  source: string;
+  notes: string[];
+}
+
+/** Recommended profile fields, no network required. */
+export interface ModelRecommendation {
+  effort: string | null;
+  effort_options: EffortOption[];
+  context_window: number | null;
+  max_output_tokens: number | null;
+  auto_compact_window: number | null;
+  notes: string[];
+}
+
 /** One resumable conversation from the per-profile session pool. */
 export interface Session {
   session_id: string;
@@ -97,6 +136,8 @@ export interface Session {
   cwd: string | null;
   /** First user message (flattened, capped). */
   preview: string;
+  /** CLI version recorded in the transcript; used to pin the resume. */
+  cli_version: string | null;
   /** Last activity, unix seconds. */
   modified: number;
   /** True while the owning profile still exists (resume possible). */
@@ -321,6 +362,25 @@ export const api = {
     ca_cert?: string | null;
     provider_type: string;
   }): Promise<ModelListResult> => invoke("fetch_models", { m }),
+  // Pure local recommendation (catalog + optional server max_model_len).
+  recommendConfig: (r: {
+    engine: string;
+    model: string;
+    server_max_len?: number | null;
+  }): Promise<ModelRecommendation> => invoke("recommend_config", { r }),
+  // Catalog + optional provider probe for the selected model.
+  detectCapabilities: (c: {
+    base_url: string;
+    api_key: string;
+    api_key_env?: string | null;
+    model: string;
+    engine: string;
+    auth_mode: string | null;
+    ca_cert?: string | null;
+    provider_type: string;
+    server_max_len?: number | null;
+    probe?: boolean;
+  }): Promise<ModelCapabilities> => invoke("detect_capabilities", { c }),
   // useProxy: false = direct connection (no proxy env at all), true = the
   // proxy configured in settings (the backend errors when it is unset).
   launchProfile: (

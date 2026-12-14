@@ -191,8 +191,19 @@ export default function SessionsPage({ status }: SessionsPageProps) {
 
   async function saveTitle(s: Session) {
     setBusy(s.session_id);
+    const nextTitle = titleDraft.trim() || null;
     try {
       await api.setSessionTitle(s.session_id, titleDraft);
+      // Hot rename: the title lives in sessions-meta.json, not the
+      // transcript, so the running CLI keeps writing untouched. Reflect it
+      // immediately even before the next pool poll.
+      setSessions((prev) =>
+        prev
+          ? prev.map((row) =>
+              row.session_id === s.session_id ? { ...row, title: nextTitle } : row,
+            )
+          : prev,
+      );
       setEditingId(null);
       await load();
     } catch (e) {
@@ -329,7 +340,7 @@ export default function SessionsPage({ status }: SessionsPageProps) {
       <div className="session-list">
         {visible.map((s) => (
           <div
-            key={s.session_id}
+            key={`${s.profile_id}:${s.engine}:${s.session_id}`}
             className={`session-row${s.pinned ? " pinned" : ""}`}
           >
             <div className="session-main">
@@ -378,6 +389,9 @@ export default function SessionsPage({ status }: SessionsPageProps) {
               ) : (
                 <p className="session-title">{s.title || s.preview || "…"}</p>
               )}
+              {editingId === s.session_id && s.open && (
+                <p className="session-title-note">{t("sessionRenameOpenHint")}</p>
+              )}
               {s.cwd && (
                 <p className="session-cwd mono">
                   <span className="muted">{t("sessionCwd")} </span>
@@ -400,7 +414,7 @@ export default function SessionsPage({ status }: SessionsPageProps) {
                 <button
                   type="button"
                   className="icon-btn"
-                  title={t("sessionRename")}
+                  title={s.open ? t("sessionRenameOpenHint") : t("sessionRename")}
                   onClick={() => startRename(s)}
                 >
                   ✎

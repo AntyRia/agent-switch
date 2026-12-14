@@ -30,11 +30,40 @@ pub fn resolve_api_key(p: &Profile) -> Result<String> {
 }
 
 /// Locate the CLI binary for an engine.
+///
+/// This is the **managed** binary (an immutable per-version snapshot, see
+/// `cli_manager`): a CLI self-update can no longer change the executable
+/// under a running profile. `find_installed_binary` is the live PATH lookup
+/// the snapshot is adopted from.
 pub fn find_engine_binary(engine: Engine) -> Result<PathBuf> {
+    crate::cli_manager::binary_for(engine, None)
+}
+
+/// The CLI the user actually has installed right now (PATH + known dirs +
+/// login shell). Used only to adopt a new managed snapshot.
+pub fn find_installed_binary(engine: Engine) -> Result<PathBuf> {
     match engine {
         Engine::Codex => find_codex(),
         Engine::Claude => find_claude(),
     }
+}
+
+/// The CLI version recorded in a session transcript, when the launch is a
+/// resume: Claude `--resume <id>` / `-r <id>`, Codex `resume <id>`.
+fn pinned_version_for_args(store: &ProfileStore, engine: Engine, args: &[String]) -> Option<String> {
+    let id = match engine {
+        Engine::Claude => args
+            .iter()
+            .position(|arg| arg == "--resume" || arg == "-r")
+            .and_then(|index| args.get(index + 1)),
+        Engine::Codex => args
+            .iter()
+            .position(|arg| arg == "resume")
+            .and_then(|index| args.get(index + 1)),
+    }?;
+    crate::sessions::find_session(store, id)
+        .ok()
+        .and_then(|session| session.cli_version)
 }
 
 /// Ambient env vars a launched CLI must never inherit.
@@ -190,7 +219,10 @@ pub fn launch_in_runtime(
         // merge; see seed_claude_home). Best effort — never blocks launch.
         let _ = crate::runtime::seed_claude_home(&runtime.home, Some(workspace));
     }
-    let bin = find_engine_binary(engine)?;
+    let bin = crate::cli_manager::binary_for(
+        engine,
+        pinned_version_for_args(&ProfileStore::new(), engine, extra_args).as_deref(),
+    )?;
     let (program, initial) = if needs_cmd_wrap(&bin) {
         (
             "cmd.exe".to_string(),
@@ -258,6 +290,20 @@ pub fn launch_in_runtime(
             if let Some(cap) = profile.model.max_output_tokens {
                 cmd.env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", cap.to_string());
             }
+            // Context window + auto-compact point. A gateway alias is not
+            // recognized by Claude Code, so without these it assumes a
+            // default window (and compacts far too early or too late).
+            if let Some(window) = profile.model.context_window {
+                cmd.env("CLAUDE_CODE_MAX_CONTEXT_TOKENS", window.to_string());
+            }
+            if let Some(compact) = profile.model.auto_compact_window {
+                cmd.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", compact.to_string());
+            }
+            // Agent Switch owns CLI versions now (see `cli_manager`): the
+            // launched Claude must never replace its own snapshot, because
+            // a half-finished auto-update is exactly what strands every
+            // running profile on a placeholder binary.
+            cmd.env("DISABLE_AUTOUPDATER", "1");
         }
     }
     for (k, v) in proxy_env_pairs(settings) {
@@ -322,6 +368,9 @@ fn non_secret_env(runtime: &Runtime, profile: &Profile) -> Vec<(&'static str, St
                 // Forces transcript persistence even if the terminal the
                 // user launches from still carries nested-session markers.
                 ("CLAUDE_CODE_FORCE_SESSION_PERSISTENCE", "1".to_string()),
+                // Agent Switch pins CLI versions (see `cli_manager`); the
+                // CLI must not replace its own binary mid-flight.
+                ("DISABLE_AUTOUPDATER", "1".to_string()),
             ]);
             if let Some(effort) = profile
                 .model
@@ -333,6 +382,12 @@ fn non_secret_env(runtime: &Runtime, profile: &Profile) -> Vec<(&'static str, St
             }
             if let Some(cap) = profile.model.max_output_tokens {
                 v.push(("CLAUDE_CODE_MAX_OUTPUT_TOKENS", cap.to_string()));
+            }
+            if let Some(window) = profile.model.context_window {
+                v.push(("CLAUDE_CODE_MAX_CONTEXT_TOKENS", window.to_string()));
+            }
+            if let Some(compact) = profile.model.auto_compact_window {
+                v.push(("CLAUDE_CODE_AUTO_COMPACT_WINDOW", compact.to_string()));
             }
             v
         }
@@ -445,6 +500,7 @@ fn prepare_terminal_launch_impl(
 
     let env = non_secret_env(&runtime, profile);
     let all_args = launch_args(settings, runtime.engine, extra_args);
+    let pinned = pinned_version_for_args(store, runtime.engine, &all_args);
     // The API key is injected into the terminal process by
     // open_in_system_terminal at launch; it must never be written to the
     // script file (spec §9).
@@ -455,6 +511,7 @@ fn prepare_terminal_launch_impl(
         runtime.engine,
         &all_args,
         workspace,
+        pinned.as_deref(),
     )?;
 
     // Secret/injected env pairs: the API key first, then the global proxy
@@ -554,6 +611,7 @@ fn write_start_script(
     engine: Engine,
     args: &[String],
     workspace: &Path,
+    cli_version: Option<&str>,
 ) -> Result<PathBuf> {
     let quoted_args: Vec<String> = if cfg!(windows) {
         args.iter().map(|a| format!("'{}'", ps_quote(a))).collect()
@@ -565,7 +623,7 @@ fn write_start_script(
     } else {
         format!(" {}", quoted_args.join(" "))
     };
-    let bin = match find_engine_binary(engine) {
+    let bin = match crate::cli_manager::binary_for(engine, cli_version) {
         Ok(p) => p.to_string_lossy().into_owned(),
         Err(_) => engine.binary().to_string(),
     };
@@ -689,6 +747,7 @@ pub fn prepare_login(
         runtime.engine,
         &login_args(runtime.engine),
         workspace,
+        None,
     )?;
     crate::logging::info(&format!(
         "prepared login for profile '{}' (script {})",
@@ -770,6 +829,7 @@ mod tests {
                 effort: None,
                 context_window: None,
                 max_output_tokens: None,
+                auto_compact_window: None,
                 models: Vec::new(),
             },
             codex: CodexConfig {

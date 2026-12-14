@@ -15,7 +15,6 @@ use anyhow::{bail, Context, Result};
 use clap::{FromArgMatches, Parser, Subcommand};
 
 use agent_switch_core::{
-    claude, codex,
     engine::Engine,
     health, lang, launcher, logging, models,
     profile::{CodexConfig, ModelConfig, Profile, ProviderConfig},
@@ -638,6 +637,7 @@ fn read_profile_answers<'a>(
             effort: None,
             context_window: None,
             max_output_tokens: None,
+            auto_compact_window: None,
             models: Vec::new(),
         },
         codex: CodexConfig { provider_name },
@@ -1243,7 +1243,7 @@ pub(crate) fn run_login(store: &ProfileStore, id: &str, workspace: Option<PathBu
 /// `doctor` — check codex + config directories.
 fn cmd_doctor(store: &ProfileStore) -> Result<()> {
     let mut ok_all = true;
-    if codex::find_codex().is_ok() {
+    if agent_switch_core::launcher::find_engine_binary(Engine::Codex).is_ok() {
         println!("Codex CLI: {} Found", style::green("✓"));
         match agent_switch_core::cli_health::ensure_ready(Engine::Codex) {
             Ok(v) => println!("Codex Version: {v}"),
@@ -1266,7 +1266,7 @@ fn cmd_doctor(store: &ProfileStore) -> Result<()> {
     }
     // Claude is optional: a user with only codex profiles needs no claude,
     // so a missing binary is a warning, not a failure.
-    if claude::find_claude().is_ok() {
+    if agent_switch_core::launcher::find_engine_binary(Engine::Claude).is_ok() {
         println!();
         println!("Claude CLI: {} Found", style::green("✓"));
         match agent_switch_core::cli_health::ensure_ready(Engine::Claude) {

@@ -17,6 +17,8 @@ pub fn run() {
             commands::delete_profile,
             commands::test_connection,
             commands::fetch_models,
+            commands::recommend_config,
+            commands::detect_capabilities,
             commands::launch_profile,
             commands::login_profile,
             commands::list_sessions,

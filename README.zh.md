@@ -108,6 +108,14 @@ Agent Switch 负责驱动官方 CLI 工具，**不内置**这些工具。请按�
 如果缺少对应的 CLI，命令行与 GUI 都会明确提示缺的是哪一个——GUI 还会
 在补装前禁用启动按钮。随时可用 `agent-switch doctor` 体检。
 
+**CLI 更新不会打断已有会话（Windows）。** Agent Switch 第一次看到某个 CLI 版本时，
+会把该 CLI（连同 npm 包目录）硬链接到
+`<config-root>/clis/<engine>/<version>/`，之后启动的一直这份不可变副本。
+以后再 `npm install -g …` 或 CLI 自己自动更新，只会多出一个新快照：新会话
+用新版本，恢复的旧会话用它转录里记录的版本。如果 live 安装只装了一半或
+直接消失，上一份可用快照仍能继续工作。由 Agent Switch 启动的 Claude 会话
+会带上 `DISABLE_AUTOUPDATER=1`，版本切换只发生在会话之间，不会在会话中途发生。
+
 ## 快速上手
 
 从安装到第一次会话，只需三步。

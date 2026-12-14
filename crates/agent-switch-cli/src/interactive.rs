@@ -449,6 +449,7 @@ mod tests {
                 effort: None,
                 context_window: None,
                 max_output_tokens: None,
+                auto_compact_window: None,
                 models: Vec::new(),
             },
             codex: agent_switch_core::profile::CodexConfig {
