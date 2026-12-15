@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::capabilities;
 use crate::claude::find_claude;
 use crate::codex::{find_codex, needs_cmd_wrap};
 use crate::engine::Engine;
@@ -286,17 +287,21 @@ pub fn launch_in_runtime(
             // Optional per-profile output cap: a relay whose ceiling is
             // below what Claude Code requests ends the reply early and
             // Claude Code errors; the cap tells it the ceiling up front
-            // (see ModelConfig.max_output_tokens).
-            if let Some(cap) = profile.model.max_output_tokens {
+            // (see ModelConfig.max_output_tokens). Empty fields fall back to
+            // the model catalog so CLI launches do not revert to the 64K
+            // default.
+            let (output_cap, context_window, compact_window) =
+                effective_claude_limits(profile);
+            if let Some(cap) = output_cap {
                 cmd.env("CLAUDE_CODE_MAX_OUTPUT_TOKENS", cap.to_string());
             }
             // Context window + auto-compact point. A gateway alias is not
             // recognized by Claude Code, so without these it assumes a
             // default window (and compacts far too early or too late).
-            if let Some(window) = profile.model.context_window {
+            if let Some(window) = context_window {
                 cmd.env("CLAUDE_CODE_MAX_CONTEXT_TOKENS", window.to_string());
             }
-            if let Some(compact) = profile.model.auto_compact_window {
+            if let Some(compact) = compact_window {
                 cmd.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", compact.to_string());
             }
             // Agent Switch owns CLI versions now (see `cli_manager`): the
@@ -323,6 +328,26 @@ pub fn launch_in_runtime(
     ));
     let status = cmd.status()?;
     Ok(status.code().unwrap_or(1))
+}
+
+/// Limits used for a Claude launch. Explicit profile values always win; an
+/// empty field falls back to the model catalog (e.g. `deepseek-flash[1m]` →
+/// 1M context, 128K output, 840K compact). This is what makes the CLI launch
+/// work when the editor was never filled — without it Claude Code defaults to
+/// a 64000-token output ceiling and the session dies with the 64K error.
+fn effective_claude_limits(profile: &Profile) -> (Option<u32>, Option<u32>, Option<u32>) {
+    let (mut output, mut context, mut compact) = (
+        profile.model.max_output_tokens,
+        profile.model.context_window,
+        profile.model.auto_compact_window,
+    );
+    if output.is_none() || context.is_none() || compact.is_none() {
+        let rec = capabilities::recommend(Engine::Claude, &profile.model.default, None);
+        output = output.or(rec.max_output_tokens);
+        context = context.or(rec.context_window);
+        compact = compact.or(rec.auto_compact_window);
+    }
+    (output, context, compact)
 }
 
 /// Result of preparing a terminal launch (used by the GUI).
@@ -380,13 +405,15 @@ fn non_secret_env(runtime: &Runtime, profile: &Profile) -> Vec<(&'static str, St
             {
                 v.push(("CLAUDE_CODE_EFFORT_LEVEL", effort.to_string()));
             }
-            if let Some(cap) = profile.model.max_output_tokens {
+            let (output_cap, context_window, compact_window) =
+                effective_claude_limits(profile);
+            if let Some(cap) = output_cap {
                 v.push(("CLAUDE_CODE_MAX_OUTPUT_TOKENS", cap.to_string()));
             }
-            if let Some(window) = profile.model.context_window {
+            if let Some(window) = context_window {
                 v.push(("CLAUDE_CODE_MAX_CONTEXT_TOKENS", window.to_string()));
             }
-            if let Some(compact) = profile.model.auto_compact_window {
+            if let Some(compact) = compact_window {
                 v.push(("CLAUDE_CODE_AUTO_COMPACT_WINDOW", compact.to_string()));
             }
             v
@@ -1219,6 +1246,36 @@ mod tests {
         let content = std::fs::read_to_string(&launch.script_path).unwrap();
         assert!(content.contains("CLAUDE_CODE_MAX_OUTPUT_TOKENS"));
         assert!(content.contains("32000"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_claude_profile_falls_back_to_catalog_limits() {
+        let dir = std::env::temp_dir().join(format!(
+            "as-script-fallback-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let store = ProfileStore { root: dir.clone() };
+        let mut p = profile("claude", Some("sk-fallback".into()), None, None);
+        p.model.default = "deepseek-flash[1m]".into();
+        let launch = prepare_terminal_launch_impl(
+            &store,
+            &p,
+            &Settings::default(),
+            &dir,
+            &[],
+            "start",
+            None,
+        )
+        .unwrap();
+        let content = std::fs::read_to_string(&launch.script_path).unwrap();
+        assert!(content.contains("CLAUDE_CODE_MAX_OUTPUT_TOKENS"));
+        assert!(content.contains("128000"));
+        assert!(content.contains("CLAUDE_CODE_MAX_CONTEXT_TOKENS"));
+        assert!(content.contains("1000000"));
+        assert!(content.contains("CLAUDE_CODE_AUTO_COMPACT_WINDOW"));
+        assert!(content.contains("840000"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

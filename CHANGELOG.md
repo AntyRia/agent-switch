@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.28] - 2026-12-15
+
+### Fixed
+
+- **CLI/GUI launches use catalog limits when a profile's capability fields
+  are empty.** The editor intentionally leaves those fields blank until the
+  user runs **Detect & recommend**, but the launcher previously injected
+  nothing in the meantime, so Claude Code fell back to its 64000-token output
+  ceiling (and the old default context). A launch now resolves missing
+  context, output and auto-compact values from the same model catalog used
+  by the detect action: `deepseek-flash[1m]` gets 1M context, 128K output and
+  an 840K compact point; known Claude families get their published limits;
+  explicit profile values still win. This applies to both the GUI and the
+  CLI because it lives in the shared launcher core.
+
 ## [0.4.27] - 2026-12-14
 
 ### Added
