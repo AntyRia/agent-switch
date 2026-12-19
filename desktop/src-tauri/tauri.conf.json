@@ -13,12 +13,15 @@
     "windows": [
       {
         "title": "Agent Switch",
-        "width": 1000,
-        "height": 680
+        "width": 1140,
+        "height": 760,
+        "minWidth": 860,
+        "minHeight": 580,
+        "center": true
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost https://asset.localhost data: blob:; font-src 'self' data:; connect-src ipc: http://ipc.localhost https://ipc.localhost"
     }
   },
   "bundle": {

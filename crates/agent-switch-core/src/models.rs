@@ -229,14 +229,19 @@ pub fn sync_profile_models(
         };
         return Ok((profile.clone(), note));
     }
+    // Re-read the latest profile from disk before persisting so a slow
+    // background sync never clobbers edits the user saved in the meantime.
+    let mut updated = match store.get(&profile.id) {
+        Ok(fresh) => fresh,
+        Err(_) => return Ok((profile.clone(), None)),
+    };
     let (merged, added, removed) =
-        merge_model_list(&profile.model.models, &list.models, &profile.model.default);
+        merge_model_list(&updated.model.models, &list.models, &updated.model.default);
     if added == 0 && removed == 0 {
-        return Ok((profile.clone(), None));
+        return Ok((updated, None));
     }
-    let mut updated = profile.clone();
     updated.model.models = merged;
-    store.save(&updated, Some(&profile.id))?;
+    store.save(&updated, Some(&updated.id))?;
     crate::logging::info(&format!(
         "model list synced for '{}': {added} added, {removed} removed",
         profile.id

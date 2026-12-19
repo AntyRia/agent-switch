@@ -17,8 +17,9 @@ use anyhow::{Context, Result};
 use agent_switch_core::{lang, profile::Profile, profile_store::ProfileStore, sessions};
 
 use crate::{
-    cmd_add, cmd_edit, cmd_list, cmd_remove, cmd_sessions, cmd_show, cmd_test, cmd_update,
+    cmd_add, cmd_list, cmd_remove, cmd_sessions, cmd_show, cmd_update, edit_profile,
     invoked_name, print_guide, profile_label, relative_age, run_login, run_session, style,
+    test_profile,
 };
 
 /// How many sessions the resume picker lists (most recent first).
@@ -193,14 +194,16 @@ fn parse_menu_input(line: &str, profiles: &[Profile]) -> MenuInput {
 /// a finished TUI, a saved edit or a test all return HERE, never to the
 /// process exit. `remove` ends it: the profile is gone, so the profile menu
 /// re-lists.
-fn action_menu(store: &ProfileStore, profile: &Profile) -> Result<()> {
-    // The login action only makes sense for official profiles.
-    let login = profile.is_official();
+fn action_menu(store: &ProfileStore, initial_profile: &Profile) -> Result<()> {
+    let mut profile = initial_profile.clone();
     loop {
+        // The login action only makes sense for official profiles (re-evaluated
+        // after edits in case provider.type changed).
+        let login = profile.is_official();
         println!();
         println!(
             "  {} — {}",
-            style::bold(&profile_label(profile)),
+            style::bold(&profile_label(&profile)),
             style::bold(lang::t("接下来？", "what next?"))
         );
         println!("   1  {}", lang::t("开新会话", "Run a new session"));
@@ -224,13 +227,28 @@ fn action_menu(store: &ProfileStore, profile: &Profile) -> Result<()> {
                 let code = run_session(store, &profile.id, None, &[])?;
                 report_exit(code)?;
             }
-            2 => resume_sessions(store, profile)?,
-            3 => cmd_test(store, &profile.id)?,
-            4 => cmd_edit(store, &profile.id)?,
+            2 => resume_sessions(store, &profile)?,
+            3 => {
+                if let Err(e) = test_profile(store, &profile.id) {
+                    eprintln!("{} {e:#}", style::red("error:"));
+                }
+            }
+            4 => {
+                match edit_profile(store, &profile.id) {
+                    Ok(true) => {
+                        if let Ok(reloaded) = store.get(&profile.id) {
+                            profile = reloaded;
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(e) => eprintln!("{} {e:#}", style::red("error:")),
+                }
+            }
             5 => cmd_show(store, &profile.id)?,
             6 => {
-                cmd_remove(store, &profile.id, false)?;
-                return Ok(());
+                if cmd_remove(store, &profile.id, false)? {
+                    return Ok(());
+                }
             }
             _ => {
                 let code = run_login(store, &profile.id, None)?;

@@ -556,7 +556,7 @@ fn probe_efforts(
     ladder: &[&str],
     lenient_note: &str,
     endpoint_note: &str,
-    request: impl Fn(&str) -> Result<(u16, String)>,
+    request: impl Fn(&str) -> Result<(u16, String)> + Sync,
 ) -> Result<ProbeOutcome> {
     let mut notes = Vec::new();
     let (sentinel_status, sentinel_body) = request(sentinel)?;
@@ -592,16 +592,36 @@ fn probe_efforts(
         });
     }
 
+    // Probe every candidate level concurrently (preserving ladder order) so
+    // a 5-7 level ladder finishes in ~1 RTT instead of 5-7 serial RTTs.
+    let results: Vec<(&str, Result<(u16, String)>)> = std::thread::scope(|s| {
+        let handles: Vec<_> = ladder
+            .iter()
+            .map(|&level| {
+                let req = &request;
+                s.spawn(move || (level, req(level)))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or(("", Err(Error::Other("probe worker panicked".into()))))
+            })
+            .collect()
+    });
+
     let mut accepted = Vec::new();
-    for level in ladder {
-        let (status, body) = request(level)?;
+    let mut confirmed = true;
+    for (level, res) in results {
+        let (status, body) = res?;
         if auth_failure(status) {
             return Err(Error::Other(
                 "authentication failed while probing effort".into(),
             ));
         }
         if (200..300).contains(&status) {
-            accepted.push((*level).to_string());
+            accepted.push(level.to_string());
             continue;
         }
         if effort_rejection(&body) {
@@ -611,6 +631,9 @@ fn probe_efforts(
             "effort '{}' probe inconclusive (HTTP {status}); partial result kept",
             level
         ));
+        confirmed = false;
+    }
+    if !confirmed {
         return Ok(ProbeOutcome {
             accepted,
             confirmed: false,

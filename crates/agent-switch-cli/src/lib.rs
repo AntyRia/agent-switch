@@ -115,6 +115,12 @@ enum Command {
         profile: String,
         /// Workspace directory (default: current directory)
         workspace: Option<PathBuf>,
+        /// Force proxy mode using the proxy configured in settings.toml
+        #[arg(long, conflicts_with = "direct")]
+        proxy: bool,
+        /// Force direct connection (bypass proxy configured in settings.toml)
+        #[arg(long, conflicts_with = "proxy")]
+        direct: bool,
         /// Extra arguments passed to the CLI, after `--`
         #[arg(last = true, allow_hyphen_values = true)]
         extra_args: Vec<String>,
@@ -127,6 +133,18 @@ enum Command {
         profile: String,
         /// Workspace directory (default: current directory)
         workspace: Option<PathBuf>,
+        /// Force proxy mode using the proxy configured in settings.toml
+        #[arg(long, conflicts_with = "direct")]
+        proxy: bool,
+        /// Force direct connection (bypass proxy configured in settings.toml)
+        #[arg(long, conflicts_with = "proxy")]
+        direct: bool,
+    },
+    /// Show token usage and prompt cache hit rates across sessions
+    Usage {
+        /// Maximum number of recent sessions to display
+        #[arg(short, long, default_value_t = 15)]
+        limit: usize,
     },
     /// Check that the Codex/Claude CLIs and the config directories are in place
     Doctor,
@@ -207,7 +225,7 @@ fn dispatch(cli: Cli, store: &ProfileStore) -> Result<()> {
         Command::Show { profile } => cmd_show(store, &profile),
         Command::Add => cmd_add(store),
         Command::Edit { profile } => cmd_edit(store, &profile),
-        Command::Remove { profile, yes } => cmd_remove(store, &profile, yes),
+        Command::Remove { profile, yes } => cmd_remove(store, &profile, yes).map(|_| ()),
         Command::Test { profile } => cmd_test(store, &profile),
         Command::Models { profile } => cmd_models(store, &profile),
         Command::Sessions => cmd_sessions(store),
@@ -219,9 +237,35 @@ fn dispatch(cli: Cli, store: &ProfileStore) -> Result<()> {
         Command::Run {
             profile,
             workspace,
+            proxy,
+            direct,
             extra_args,
-        } => cmd_run(store, &profile, workspace, &extra_args),
-        Command::Login { profile, workspace } => cmd_login(store, &profile, workspace),
+        } => {
+            let mode = if proxy {
+                Some(true)
+            } else if direct {
+                Some(false)
+            } else {
+                None
+            };
+            cmd_run(store, &profile, workspace, mode, &extra_args)
+        }
+        Command::Login {
+            profile,
+            workspace,
+            proxy,
+            direct,
+        } => {
+            let mode = if proxy {
+                Some(true)
+            } else if direct {
+                Some(false)
+            } else {
+                None
+            };
+            cmd_login(store, &profile, workspace, mode)
+        }
+        Command::Usage { limit } => cmd_usage(store, limit),
         Command::Doctor => cmd_doctor(store),
         Command::Cleanup => cmd_cleanup(store),
         Command::Logs { lines } => cmd_logs(lines),
@@ -247,7 +291,7 @@ pub(crate) fn print_guide() {
     println!();
     println!("Profiles:   list   show <id>   edit <id>   remove <id>   add");
     println!("Provider:   test <id>   models <id>");
-    println!("Sessions:   sessions   title <session> [name]");
+    println!("Sessions:   sessions   title <session> [name]   usage [--limit N]");
     println!("Launch:     run <profile> [workspace] [-- <extra CLI args>]");
     println!("            login <profile>        official profiles only (subscription)");
     println!("System:     init   doctor   cleanup   logs [n]   settings [--edit]   update");
@@ -709,8 +753,9 @@ fn current_editor() -> String {
         })
 }
 
-/// `edit` — open the profile TOML in the user's editor, wait, re-validate.
-pub(crate) fn cmd_edit(store: &ProfileStore, id: &str) -> Result<()> {
+/// Edit helper that returns `Ok(true)` when valid and `Ok(false)` on validation
+/// errors without terminating the process (used by the interactive picker).
+pub(crate) fn edit_profile(store: &ProfileStore, id: &str) -> Result<bool> {
     // Fail early with a clear error if the profile does not exist.
     get_profile(store, id)?;
     let path = store.path_for(id);
@@ -740,16 +785,23 @@ pub(crate) fn cmd_edit(store: &ProfileStore, id: &str) -> Result<()> {
         for e in &errors {
             eprintln!("error: {e}");
         }
-        std::process::exit(1);
+        return Ok(false);
     }
     println!("{}", style::green(lang::t("已保存", "saved")));
+    Ok(true)
+}
+
+/// `edit` — open the profile TOML in the user's editor, wait, re-validate.
+pub(crate) fn cmd_edit(store: &ProfileStore, id: &str) -> Result<()> {
+    if !edit_profile(store, id)? {
+        std::process::exit(1);
+    }
     Ok(())
 }
 
 /// `remove` — confirm with y/yes (case-insensitive), otherwise "aborted".
-/// `--yes` skips the prompt for scripts. The prompt names the profile the
-/// way the user knows it (name + short id), never a bare UUID.
-pub(crate) fn cmd_remove(store: &ProfileStore, id: &str, yes: bool) -> Result<()> {
+/// Returns `Ok(true)` if the profile was deleted, `Ok(false)` if cancelled.
+pub(crate) fn cmd_remove(store: &ProfileStore, id: &str, yes: bool) -> Result<bool> {
     let profile = get_profile(store, id)?;
     let label = profile_label(&profile);
     if !yes {
@@ -771,18 +823,17 @@ pub(crate) fn cmd_remove(store: &ProfileStore, id: &str, yes: bool) -> Result<()
         // "是" answers the Chinese prompt; y/yes the English one.
         if line != "y" && line != "yes" && line != "是" {
             println!("{}", style::dim(lang::t("已取消", "aborted")));
-            return Ok(());
+            return Ok(false);
         }
     }
     store.delete(id)?;
     println!("{} {label}", style::green(lang::t("已删除", "Deleted")));
-    Ok(())
+    Ok(true)
 }
 
-/// `test` — health-check the profile's endpoint with the resolved API key.
-/// The engine picks the wire protocol (codex → GET /models, claude → POST
-/// /v1/messages with a 1-token request).
-pub(crate) fn cmd_test(store: &ProfileStore, id: &str) -> Result<()> {
+/// Test helper that reports result and returns `Ok(passed)` without calling
+/// `process::exit`, so the interactive picker never crashes on a failed test.
+pub(crate) fn test_profile(store: &ProfileStore, id: &str) -> Result<bool> {
     let p = get_profile(store, id)?;
     let key = launcher::resolve_api_key(&p)?;
     let result = health::test_engine(
@@ -794,14 +845,16 @@ pub(crate) fn cmd_test(store: &ProfileStore, id: &str) -> Result<()> {
         p.is_official(),
         p.provider.ca_cert.as_deref(),
     )?;
-    // Context first, verdict last: the explanation lands on the line the
-    // eye ends on. The success message carries the real detail (the
-    // connected URL, or "nothing to test" for a keyless official login).
     println!("Profile:  {}", p.id);
     println!("Endpoint: {}", p.provider.base_url);
     println!("Model:    {}", p.model.default);
     println!("Connection: {} {}", style::mark(result.ok), result.message);
-    if !result.ok {
+    Ok(result.ok)
+}
+
+/// `test` — health-check the profile's endpoint with the resolved API key.
+pub(crate) fn cmd_test(store: &ProfileStore, id: &str) -> Result<()> {
+    if !test_profile(store, id)? {
         std::process::exit(1);
     }
     Ok(())
@@ -847,12 +900,17 @@ fn cmd_models(store: &ProfileStore, id: &str) -> Result<()> {
 
 /// `sessions` — the conversation pool across all per-profile runtimes.
 pub(crate) fn cmd_sessions(store: &ProfileStore) -> Result<()> {
-    let pool = sessions::list_sessions(store)?;
+    let mut pool = sessions::list_sessions(store)?;
     let activity = sessions::session_activities(store);
     // The user-side session meta (titles + pins) — the titles are the
     // names the user gave their sessions (GUI or `title`), and they lead
-    // the SESSION column below.
+    // the SESSION column below. Pinned sessions float to the top (matching GUI).
     let meta = sessions::load_meta(store);
+    pool.sort_by(|a, b| {
+        meta.is_pinned(&b.session_id)
+            .cmp(&meta.is_pinned(&a.session_id))
+            .then_with(|| b.modified.cmp(&a.modified))
+    });
     if pool.is_empty() {
         println!(
             "{}",
@@ -904,13 +962,19 @@ pub(crate) fn cmd_sessions(store: &ProfileStore) -> Result<()> {
     println!("{}", style::dim(&"-".repeat(style::width(&header))));
     for s in &pool {
         let name = names.get(s.profile_id.as_str()).copied().unwrap_or("");
+        let pin = if meta.is_pinned(&s.session_id) { "★ " } else { "" };
         let session_cell = match meta.titles.get(&s.session_id) {
             Some(title) => format!(
-                "{} {}",
-                style::truncate(title, TITLE_CAP),
+                "{}{} {}",
+                style::yellow(pin),
+                style::truncate(title, TITLE_CAP.saturating_sub(if pin.is_empty() { 0 } else { 2 })),
                 style::dim(&format!("({:.8}…)", s.session_id)),
             ),
-            None => style::truncate(&s.session_id, SESSION_CAP),
+            None => format!(
+                "{}{}",
+                style::yellow(pin),
+                style::truncate(&s.session_id, SESSION_CAP.saturating_sub(if pin.is_empty() { 0 } else { 2 }))
+            ),
         };
         println!(
             "{}  {}  {}  {}  {}  {}  {}",
@@ -1042,23 +1106,49 @@ fn civil_date(epoch_secs: u64) -> String {
 }
 
 /// `run` — the core command: isolated runtime + codex with per-process env.
+fn apply_proxy_override(settings: Settings, use_proxy: Option<bool>) -> Result<Settings> {
+    match use_proxy {
+        None => Ok(settings),
+        Some(true) => {
+            if settings.proxy_url().is_none() {
+                bail!("--proxy requested, but no proxy is configured in settings.toml");
+            }
+            Ok(settings)
+        }
+        Some(false) => Ok(Settings {
+            proxy_host: String::new(),
+            proxy_port: 0,
+            ..settings
+        }),
+    }
+}
+
 fn cmd_run(
     store: &ProfileStore,
     id: &str,
     workspace: Option<PathBuf>,
+    use_proxy: Option<bool>,
     extra_args: &[String],
 ) -> Result<()> {
-    let code = run_session(store, id, workspace, extra_args)?;
+    let code = run_session_with_proxy(store, id, workspace, use_proxy, extra_args)?;
     std::process::exit(code);
 }
 
 /// The `run` body WITHOUT the process exit: returns the child's exit code.
-/// The interactive menu loops back into it (a finished TUI returns to the
-/// picker instead of ending the process); `cmd_run` exits with the code.
 pub(crate) fn run_session(
     store: &ProfileStore,
     id: &str,
     workspace: Option<PathBuf>,
+    extra_args: &[String],
+) -> Result<i32> {
+    run_session_with_proxy(store, id, workspace, None, extra_args)
+}
+
+pub(crate) fn run_session_with_proxy(
+    store: &ProfileStore,
+    id: &str,
+    workspace: Option<PathBuf>,
+    use_proxy: Option<bool>,
     extra_args: &[String],
 ) -> Result<i32> {
     // 1. Find and validate the profile.
@@ -1100,22 +1190,15 @@ pub(crate) fn run_session(
     // feeds the generated model catalog, so the TUI's /model switcher
     // offers everything the server still serves.
     let resume_id = sessions::resume_session_id(extra_args);
-    let profile = if resume_id.is_none() && engine == Engine::Codex {
-        match models::sync_profile_models(store, &profile) {
-            Ok((p, note)) => {
-                if let Some(n) = note {
-                    println!("{}", style::dim(&format!("note: {n}")));
-                }
-                p
-            }
-            Err(e) => {
-                println!("{}", style::dim(&format!("note: model sync skipped: {e}")));
-                profile
-            }
-        }
-    } else {
-        profile
-    };
+    // Keep the Codex /model list fresh in the background so a slow or offline
+    // relay never blocks launching the terminal (matches the GUI flow).
+    if resume_id.is_none() && engine == Engine::Codex && !profile.is_official() {
+        let store_bg = store.clone();
+        let profile_bg = profile.clone();
+        std::thread::spawn(move || {
+            let _ = models::sync_profile_models(&store_bg, &profile_bg);
+        });
+    }
     agent_switch_core::cli_health::ensure_ready(engine)?;
     let mut effective_args = extra_args.to_vec();
     let resume_guard = if let Some(sid) = &resume_id {
@@ -1142,8 +1225,25 @@ pub(crate) fn run_session(
     };
 
     // 2b. Create the isolated runtime, resolve the key.
-    let settings = Settings::load();
-    let runtime = runtime::create_runtime(store, &profile, &workspace)?;
+    let settings = apply_proxy_override(Settings::load(), use_proxy)?;
+    let mut runtime = runtime::create_runtime(store, &profile, &workspace)?;
+    // If resuming a session whose transcript lives in an older/legacy home dir,
+    // launch inside THAT home (matches GUI `resume_in_terminal`).
+    if let Some(sid) = &resume_id {
+        if let Ok(sess) = sessions::find_session(store, sid) {
+            let same = std::fs::canonicalize(&sess.home)
+                .ok()
+                .zip(std::fs::canonicalize(&runtime.dir).ok())
+                .is_some_and(|(a, b)| a == b);
+            if sess.home.is_dir() && !same {
+                if let Ok(rt) =
+                    runtime::prepare_home_for_launch(&sess.home, engine, &profile, &workspace)
+                {
+                    runtime = rt;
+                }
+            }
+        }
+    }
     let key = launcher::resolve_api_key(&profile)?;
 
     println!("Workspace: {}", workspace.display());
@@ -1174,14 +1274,28 @@ pub(crate) fn run_session(
 /// `login` — official-account login in the profile's isolated home
 /// (`codex login` / the claude login screen). No provider vars and no key:
 /// the subscription credential lands in the isolated home only.
-fn cmd_login(store: &ProfileStore, id: &str, workspace: Option<PathBuf>) -> Result<()> {
-    let code = run_login(store, id, workspace)?;
+fn cmd_login(
+    store: &ProfileStore,
+    id: &str,
+    workspace: Option<PathBuf>,
+    use_proxy: Option<bool>,
+) -> Result<()> {
+    let code = run_login_with_proxy(store, id, workspace, use_proxy)?;
     std::process::exit(code);
 }
 
 /// The `login` body WITHOUT the process exit — the interactive menu loops
 /// back into it (see [`run_session`]); `cmd_login` exits with the code.
 pub(crate) fn run_login(store: &ProfileStore, id: &str, workspace: Option<PathBuf>) -> Result<i32> {
+    run_login_with_proxy(store, id, workspace, None)
+}
+
+pub(crate) fn run_login_with_proxy(
+    store: &ProfileStore,
+    id: &str,
+    workspace: Option<PathBuf>,
+    use_proxy: Option<bool>,
+) -> Result<i32> {
     let profile = get_profile(store, id)?;
     let errors = validation::validate_profile(&profile);
     if !errors.is_empty() {
@@ -1226,7 +1340,11 @@ pub(crate) fn run_login(store: &ProfileStore, id: &str, workspace: Option<PathBu
         }
     );
 
-    let code = launcher::login_in_runtime(&runtime, &profile, &workspace)?;
+    let settings = apply_proxy_override(Settings::load(), use_proxy)?;
+    if let Some(proxy) = settings.proxy_url() {
+        println!("Proxy:     {proxy}");
+    }
+    let code = launcher::login_in_runtime_with_settings(&runtime, &profile, &settings, &workspace)?;
     if code == 0 {
         println!(
             "{}",
@@ -1240,52 +1358,71 @@ pub(crate) fn run_login(store: &ProfileStore, id: &str, workspace: Option<PathBu
     Ok(code)
 }
 
-/// `doctor` — check codex + config directories.
+/// `doctor` — check codex + claude (in parallel) + config directories.
 fn cmd_doctor(store: &ProfileStore) -> Result<()> {
     let mut ok_all = true;
-    if agent_switch_core::launcher::find_engine_binary(Engine::Codex).is_ok() {
-        println!("Codex CLI: {} Found", style::green("✓"));
-        match agent_switch_core::cli_health::ensure_ready(Engine::Codex) {
-            Ok(v) => println!("Codex Version: {v}"),
-            Err(error) => {
-                println!(
-                    "{}",
-                    style::red(&format!("Codex installation unhealthy: {error}"))
-                );
-                ok_all = false;
+    let (codex_probe, claude_probe) = std::thread::scope(|s| {
+        let cx = s.spawn(|| {
+            if agent_switch_core::launcher::find_engine_binary(Engine::Codex).is_ok() {
+                Some(agent_switch_core::cli_health::ensure_ready(Engine::Codex))
+            } else {
+                None
             }
+        });
+        let cl = s.spawn(|| {
+            if agent_switch_core::launcher::find_engine_binary(Engine::Claude).is_ok() {
+                Some(agent_switch_core::cli_health::ensure_ready(Engine::Claude))
+            } else {
+                None
+            }
+        });
+        (cx.join().unwrap_or(None), cl.join().unwrap_or(None))
+    });
+
+    match codex_probe {
+        Some(Ok(v)) => {
+            println!("Codex CLI: {} Found", style::green("✓"));
+            println!("Codex Version: {v}");
         }
-    } else {
-        // Exact spec wording for the not-found case (todo §4.1), plus the
-        // npm install command.
-        println!("Codex CLI {}.", style::red("not found"));
-        println!();
-        println!("Please install Codex CLI first:");
-        println!("  npm install -g @openai/codex");
-        ok_all = false;
+        Some(Err(error)) => {
+            println!("Codex CLI: {} Found", style::green("✓"));
+            println!(
+                "{}",
+                style::red(&format!("Codex installation unhealthy: {error}"))
+            );
+            ok_all = false;
+        }
+        None => {
+            println!("Codex CLI {}.", style::red("not found"));
+            println!();
+            println!("Please install Codex CLI first:");
+            println!("  npm install -g @openai/codex");
+            ok_all = false;
+        }
     }
-    // Claude is optional: a user with only codex profiles needs no claude,
-    // so a missing binary is a warning, not a failure.
-    if agent_switch_core::launcher::find_engine_binary(Engine::Claude).is_ok() {
-        println!();
-        println!("Claude CLI: {} Found", style::green("✓"));
-        match agent_switch_core::cli_health::ensure_ready(Engine::Claude) {
-            Ok(v) => println!("Claude Version: {v}"),
-            Err(error) => {
-                println!(
-                    "{}",
-                    style::red(&format!("Claude installation unhealthy: {error}"))
-                );
-                ok_all = false;
-            }
+    match claude_probe {
+        Some(Ok(v)) => {
+            println!();
+            println!("Claude CLI: {} Found", style::green("✓"));
+            println!("Claude Version: {v}");
         }
-    } else {
-        println!();
-        println!(
-            "Claude CLI: {} not found (optional; required for claude profiles)",
-            style::red("✗")
-        );
-        println!("  npm install -g @anthropic-ai/claude-code");
+        Some(Err(error)) => {
+            println!();
+            println!("Claude CLI: {} Found", style::green("✓"));
+            println!(
+                "{}",
+                style::red(&format!("Claude installation unhealthy: {error}"))
+            );
+            ok_all = false;
+        }
+        None => {
+            println!();
+            println!(
+                "Claude CLI: {} not found (optional; required for claude profiles)",
+                style::red("✗")
+            );
+            println!("  npm install -g @anthropic-ai/claude-code");
+        }
     }
     println!();
     let profiles_dir = store.profiles_dir();
@@ -1369,6 +1506,9 @@ fn cmd_settings(edit: bool) -> Result<()> {
         if !status.success() {
             bail!("editor exited with status {status:?}; settings left unchanged");
         }
+        // Validate the edited TOML so syntax typos don't silently revert to defaults.
+        Settings::load_strict()
+            .with_context(|| format!("invalid TOML in {}; please fix and retry", path.display()))?;
         println!("{}", style::green(lang::t("已保存", "saved")));
         return Ok(());
     }
@@ -1385,6 +1525,109 @@ fn cmd_settings(edit: bool) -> Result<()> {
     match s.terminal.trim() {
         "" => println!("terminal: (auto-detect)"),
         t => println!("terminal: {t}"),
+    }
+    match s.pool_dir.trim() {
+        "" => println!("pool_dir: (default)"),
+        d => println!("pool_dir: {d}"),
+    }
+    Ok(())
+}
+
+fn fmt_tokens_short(n: u64) -> String {
+    if n >= 1_000_000_000 {
+        format!("{:.2}B", n as f64 / 1e9)
+    } else if n >= 1_000_000 {
+        format!("{:.2}M", n as f64 / 1e6)
+    } else if n >= 1_000 {
+        format!("{:.1}K", n as f64 / 1e3)
+    } else {
+        n.to_string()
+    }
+}
+
+/// `usage` — concise token usage & prompt-cache hit summary across sessions.
+fn cmd_usage(store: &ProfileStore, limit: usize) -> Result<()> {
+    let list = agent_switch_core::usage::list_usage(store);
+    if list.is_empty() {
+        println!(
+            "{}",
+            style::dim(lang::t(
+                "暂无用量记录——先启动一个会话",
+                "no usage data yet — launch a session first"
+            ))
+        );
+        return Ok(());
+    }
+    let meta = sessions::load_meta(store);
+    let profiles = store.list().unwrap_or_default();
+    let names: std::collections::HashMap<&str, &str> = profiles
+        .iter()
+        .map(|p| (p.id.as_str(), p.name.as_str()))
+        .collect();
+
+    let total_prompt: u64 = list.iter().map(|u| u.total_prompt_tokens).sum();
+    let total_cache: u64 = list.iter().map(|u| u.cache_read_tokens).sum();
+    let total_out: u64 = list.iter().map(|u| u.output_tokens).sum();
+    let total_turns: u64 = list.iter().map(|u| u.turns as u64).sum();
+    let overall_hit = if total_prompt > 0 {
+        (total_cache as f64 / total_prompt as f64) * 100.0
+    } else {
+        0.0
+    };
+    println!(
+        "{}  {} sessions · {} turns · Prompt {} · Cache {} ({:.1}%) · Output {}",
+        style::bold(lang::t("总计:", "Total:")),
+        list.len(),
+        total_turns,
+        fmt_tokens_short(total_prompt),
+        fmt_tokens_short(total_cache),
+        overall_hit,
+        fmt_tokens_short(total_out),
+    );
+    println!();
+    let header = format!(
+        "{}  {}  {}  {}  {}  {}  {}",
+        style::pad(lang::t("会话", "SESSION"), 28),
+        style::pad("CLI", 6),
+        style::pad(lang::t("模型", "MODEL"), 22),
+        style::pad("PROMPT", 9),
+        style::pad("CACHE", 9),
+        style::pad("HIT%", 6),
+        "TURNS",
+    );
+    println!("{}", style::bold(&header));
+    println!("{}", style::dim(&"-".repeat(style::width(&header))));
+    for u in list.iter().take(limit.max(1)) {
+        let label = meta
+            .titles
+            .get(&u.session_id)
+            .map(String::as_str)
+            .or_else(|| names.get(u.profile_id.as_str()).copied())
+            .unwrap_or(&u.session_id);
+        let hit_str = if u.cache_reported {
+            format!("{:>5.1}%", u.cache_hit_rate * 100.0)
+        } else {
+            "    —".to_string()
+        };
+        println!(
+            "{}  {}  {}  {}  {}  {}  {}",
+            style::pad(&style::truncate(label, 28), 28),
+            style::pad(&u.engine, 6),
+            style::pad(&style::truncate(&u.model, 22), 22),
+            style::pad(&fmt_tokens_short(u.total_prompt_tokens), 9),
+            style::pad(&fmt_tokens_short(u.cache_read_tokens), 9),
+            hit_str,
+            u.turns,
+        );
+    }
+    if list.len() > limit.max(1) {
+        println!(
+            "{}",
+            style::dim(&format!(
+                "… {} more sessions (use --limit to show more)",
+                list.len() - limit.max(1)
+            ))
+        );
     }
     Ok(())
 }
@@ -1473,9 +1716,17 @@ pub(crate) fn cmd_update(check_only: bool) -> Result<()> {
                 );
                 return Ok(());
             }
-            let dir =
-                std::env::temp_dir().join(format!("agent-switch-update-{}", uuid::Uuid::new_v4()));
-            std::fs::create_dir_all(&dir)?;
+            struct TempDirGuard(PathBuf);
+            impl Drop for TempDirGuard {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+            let dir_guard = TempDirGuard(
+                std::env::temp_dir().join(format!("agent-switch-update-{}", uuid::Uuid::new_v4())),
+            );
+            let dir = &dir_guard.0;
+            std::fs::create_dir_all(dir)?;
 
             // Download + verify, with ONE self-healing retry: a checksum
             // mismatch right after a forced check almost always means the
@@ -1509,21 +1760,13 @@ pub(crate) fn cmd_update(check_only: bool) -> Result<()> {
                 eprintln!();
                 downloaded?;
 
-                match update::verify_against_sums(&release, &asset.name, &zp) {
+                match update::verify_against_sums_strict(&release, &asset.name, &zp) {
                     Ok(digest) => {
-                        match digest {
-                            Some(digest) => eprintln!(
-                                "{} {}",
-                                style::green("SHA-256 verified:"),
-                                style::dim(&digest)
-                            ),
-                            None => eprintln!(
-                                "{}",
-                                style::dim(
-                                    "note: no checksum published for this asset — verification skipped"
-                                )
-                            ),
-                        }
+                        eprintln!(
+                            "{} {}",
+                            style::green("SHA-256 verified:"),
+                            style::dim(&digest)
+                        );
                         zip_path = zp;
                         break;
                     }
@@ -1561,7 +1804,7 @@ pub(crate) fn cmd_update(check_only: bool) -> Result<()> {
             let alias_existed = alias_current.exists();
             let alias_updated = update::install_pair(&zip_path, &current)
                 .context("installing the binaries failed")?;
-            let _ = std::fs::remove_dir_all(&dir);
+            drop(dir_guard);
 
             // The first line names the MAIN slot explicitly: when the
             // update runs through the alias, `current` IS the alias file

@@ -616,7 +616,7 @@ mod tests {
         // itself in a small container), and libc's pid_t is i32 — a pid
         // above it would cast negative and `kill(-1, …)` would signal
         // every process, the harness included.
-        let (owner, dead_shell) = (2_147_483_650u32, 2_147_483_651);
+        let (owner, dead_shell) = (2_147_483_640u32, 2_147_483_641);
         let snap = Snapshot {
             complete: true,
             processes: vec![proc(

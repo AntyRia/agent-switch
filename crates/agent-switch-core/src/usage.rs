@@ -12,8 +12,8 @@
 //! A process-wide cache keyed by (path, mtime, size) keeps the 4 s Sessions
 //! poll and the Usage page from re-reading multi-megabyte transcripts.
 
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -98,7 +98,9 @@ pub struct ServerCacheStats {
 struct CacheEntry {
     mtime: SystemTime,
     size: u64,
-    usage: SessionUsage,
+    /// `None` caches zero-turn / unparseable transcripts so every poll does
+    /// not re-scan them from disk.
+    usage: Option<SessionUsage>,
 }
 
 fn file_cache() -> &'static Mutex<HashMap<PathBuf, CacheEntry>> {
@@ -108,15 +110,52 @@ fn file_cache() -> &'static Mutex<HashMap<PathBuf, CacheEntry>> {
 
 /// Usage for every transcript in the per-profile runtime homes, newest first.
 /// Files without any assistant usage are skipped (the pool still lists them).
+/// Codex resume rollouts sharing `(profile_id, engine, session_id)` are
+/// collapsed to the newest snapshot — matching `sessions::list_sessions` so
+/// resumed Codex sessions are never double-counted.
 pub fn list_usage(store: &ProfileStore) -> Vec<SessionUsage> {
     let entries = crate::sessions::session_file_entries(store).unwrap_or_default();
-    let mut out = Vec::new();
-    for (path, engine, profile_id, _home) in entries {
-        if let Some(usage) = usage_for_file(&path, engine, &profile_id) {
-            out.push(usage);
+    let live_paths: HashSet<PathBuf> = entries.iter().map(|(p, _, _, _)| p.clone()).collect();
+    let mut out: Vec<SessionUsage> = if entries.len() <= 4 {
+        entries
+            .into_iter()
+            .filter_map(|(path, engine, profile_id, _home)| {
+                usage_for_file(&path, engine, &profile_id)
+            })
+            .collect()
+    } else {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .min(entries.len());
+        let per_worker = (entries.len() + workers - 1) / workers;
+        std::thread::scope(|s| {
+            let mut handles = Vec::new();
+            for chunk in entries.chunks(per_worker) {
+                let chunk = chunk.to_vec();
+                handles.push(s.spawn(move || {
+                    chunk
+                        .into_iter()
+                        .filter_map(|(path, engine, profile_id, _home)| {
+                            usage_for_file(&path, engine, &profile_id)
+                        })
+                        .collect::<Vec<_>>()
+                }));
+            }
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_default())
+                .collect()
+        })
+    };
+    if let Ok(mut cache) = file_cache().lock() {
+        if cache.len() > live_paths.len().saturating_add(64) {
+            cache.retain(|k, _| live_paths.contains(k));
         }
     }
     out.sort_by(|a, b| b.modified.cmp(&a.modified));
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+    out.retain(|u| seen.insert((u.profile_id.clone(), u.engine.clone(), u.session_id.clone())));
     out
 }
 
@@ -128,24 +167,28 @@ fn usage_for_file(path: &Path, engine: Engine, profile_id: &str) -> Option<Sessi
     if let Ok(cache) = file_cache().lock() {
         if let Some(entry) = cache.get(path) {
             if entry.mtime == mtime && entry.size == size {
-                return Some(entry.usage.clone());
+                return entry.usage.clone().map(|mut u| {
+                    u.profile_id = profile_id.to_string();
+                    u
+                });
             }
         }
     }
 
-    let mut usage = match engine {
+    let parsed = match engine {
         Engine::Claude => scan_claude(path, Some(MAX_TURNS)),
         Engine::Codex => scan_codex(path, Some(MAX_TURNS)),
-    }?;
-    if usage.turns == 0 {
-        return None;
     }
-    usage.profile_id = profile_id.to_string();
-    usage.engine = engine.value().to_string();
-    usage.modified = mtime
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    .filter(|u| u.turns > 0)
+    .map(|mut usage| {
+        usage.profile_id = profile_id.to_string();
+        usage.engine = engine.value().to_string();
+        usage.modified = mtime
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        usage
+    });
 
     if let Ok(mut cache) = file_cache().lock() {
         cache.insert(
@@ -153,11 +196,11 @@ fn usage_for_file(path: &Path, engine: Engine, profile_id: &str) -> Option<Sessi
             CacheEntry {
                 mtime,
                 size,
-                usage: usage.clone(),
+                usage: parsed.clone(),
             },
         );
     }
-    Some(usage)
+    parsed
 }
 
 #[derive(Debug, Serialize)]
@@ -179,15 +222,36 @@ pub fn export_csv(store: &ProfileStore, path: &Path) -> Result<CsvExport> {
         .map(|p| (p.id.as_str(), p.name.as_str()))
         .collect();
 
+    // Sort files newest-first so Codex resume snapshots collapse to the newest
+    // complete rollout per `(profile_id, engine, session_id)` — avoiding duplicate rows.
+    let mut dated_entries: Vec<(SystemTime, PathBuf, Engine, String)> = entries
+        .into_iter()
+        .map(|(file, engine, profile_id, _home)| {
+            let mtime = std::fs::metadata(&file)
+                .and_then(|m| m.modified())
+                .unwrap_or(UNIX_EPOCH);
+            (mtime, file, engine, profile_id)
+        })
+        .collect();
+    dated_entries.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let mut seen_sessions: HashSet<(String, &'static str, String)> = HashSet::new();
     let mut lines: Vec<(i64, String)> = Vec::new();
     let mut sessions = 0usize;
-    for (file, engine, profile_id, _home) in entries {
+    for (_mtime, file, engine, profile_id) in dated_entries {
         let usage = match engine {
             Engine::Claude => scan_claude(&file, None),
             Engine::Codex => scan_codex(&file, None),
         };
         let Some(usage) = usage else { continue };
         if usage.per_turn.is_empty() {
+            continue;
+        }
+        if !seen_sessions.insert((
+            profile_id.clone(),
+            engine.value(),
+            usage.session_id.clone(),
+        )) {
             continue;
         }
         sessions += 1;
@@ -230,19 +294,21 @@ pub fn export_csv(store: &ProfileStore, path: &Path) -> Result<CsvExport> {
     }
     lines.sort_by_key(|(ts, _)| *ts);
 
-    let mut out = String::from(
-        "\u{FEFF}timestamp,session_id,session_title,profile_id,profile_name,engine,model,request_index,input_tokens,cache_read_tokens,cache_creation_tokens,output_tokens,total_prompt_tokens,cache_hit_rate\n",
-    );
-    for (_, line) in &lines {
-        out.push_str(line);
-        out.push('\n');
-    }
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
         }
     }
-    std::fs::write(path, out)?;
+    let file = std::fs::File::create(path)?;
+    let mut writer = BufWriter::new(file);
+    writer.write_all(
+        "\u{FEFF}timestamp,session_id,session_title,profile_id,profile_name,engine,model,request_index,input_tokens,cache_read_tokens,cache_creation_tokens,output_tokens,total_prompt_tokens,cache_hit_rate\n".as_bytes(),
+    )?;
+    for (_, line) in &lines {
+        writer.write_all(line.as_bytes())?;
+        writer.write_all(b"\n")?;
+    }
+    writer.flush()?;
     Ok(CsvExport {
         path: path.to_string_lossy().into_owned(),
         rows: lines.len(),
@@ -625,6 +691,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn codex_resumed_rollouts_are_deduplicated_in_usage_and_csv() {
+        let dir = std::env::temp_dir().join(format!(
+            "agent-switch-usage-dedup-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let store = ProfileStore { root: dir.clone() };
+        let day = dir.join("rt/prof-a/.codex/sessions/2026/12/19");
+        std::fs::create_dir_all(&day).unwrap();
+        let meta = r#"{"type":"session_meta","payload":{"id":"11111111-1111-1111-1111-111111111111"}}"#;
+        let old_ev = r#"{"type":"event_msg","timestamp":"2026-12-19T10:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":500,"cached_input_tokens":200,"output_tokens":50},"last_token_usage":{"input_tokens":500,"cached_input_tokens":200,"output_tokens":50}}}}"#;
+        let new_ev = r#"{"type":"event_msg","timestamp":"2026-12-19T10:05:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1200,"cached_input_tokens":800,"output_tokens":120},"last_token_usage":{"input_tokens":700,"cached_input_tokens":600,"output_tokens":70}}}}"#;
+        let f_old = day.join("rollout-2026-12-19T10-00-00-11111111-1111-1111-1111-111111111111.jsonl");
+        let f_new = day.join("rollout-2026-12-19T10-05-00-11111111-1111-1111-1111-111111111111_2.jsonl");
+        std::fs::write(&f_old, format!("{meta}\n{old_ev}\n")).unwrap();
+        std::fs::write(&f_new, format!("{meta}\n{old_ev}\n{new_ev}\n")).unwrap();
+        // Ensure f_new has a strictly newer mtime than f_old.
+        let older = SystemTime::now() - Duration::from_secs(60);
+        let _ = std::fs::File::options().write(true).open(&f_old).unwrap().set_modified(older);
+
+        let list = list_usage(&store);
+        assert_eq!(list.len(), 1, "resumed Codex rollouts must collapse to one session");
+        assert_eq!(list[0].total_prompt_tokens, 1200);
+        assert_eq!(list[0].cache_read_tokens, 800);
+
+        let csv_path = dir.join("out.csv");
+        let exported = export_csv(&store, &csv_path).unwrap();
+        assert_eq!(exported.sessions, 1);
+        assert_eq!(exported.rows, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Manual diagnostic against the local profile store (reads real
     /// transcripts). Run with:
     /// cargo test -p agent-switch-core dump_real_usage -- --ignored --nocapture
@@ -666,7 +765,11 @@ mod tests {
     }
 }
 
-pub fn fetch_server_cache(base_url: &str, api_key: Option<&str>) -> ServerCacheStats {
+pub fn fetch_server_cache(
+    base_url: &str,
+    api_key: Option<&str>,
+    ca_cert: Option<&str>,
+) -> ServerCacheStats {
     let endpoint = metrics_url(base_url);
     if endpoint == "/metrics" {
         return ServerCacheStats {
@@ -684,10 +787,10 @@ pub fn fetch_server_cache(base_url: &str, api_key: Option<&str>) -> ServerCacheS
         }
     }
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(4))
-        .build();
-    let mut request = agent.get(&endpoint);
+    // Reuse proxy + private CA configuration so HTTPS self-hosted vLLM
+    // servers and proxied endpoints work just like connection probes.
+    let (agent, _proxy) = crate::http::client_for_ca(&endpoint, ca_cert);
+    let mut request = agent.get(&endpoint).timeout(Duration::from_secs(4));
     if let Some(key) = api_key.filter(|k| !k.is_empty()) {
         request = request.set("Authorization", &format!("Bearer {key}"));
     }

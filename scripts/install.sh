@@ -56,14 +56,21 @@ while [ -z "$URL" ]; do
       const version = release.tag_name.replace(/^v/, "");
       const name = `agent-switch-${version}-${process.argv[1]}.zip`;
       const asset = release.assets.find(asset => asset.name === name);
-      if (asset) { console.log(asset.browser_download_url); process.exit(0); }
+      if (asset) {
+        const sums = release.assets.find(a => a.name === "SHA256SUMS.txt");
+        console.log(asset.browser_download_url + "\t" + (sums ? sums.browser_download_url : ""));
+        process.exit(0);
+      }
     }
     console.log(releases.length ? "next-page" : "no-package");
   ' "$TARGET")"
   case "$RESULT" in
     next-page) PAGE=$((PAGE + 1)) ;;
     no-package) break ;;
-    *) URL="$RESULT" ;;
+    *)
+      URL="$(printf '%s' "$RESULT" | cut -f1)"
+      SUMS_URL="$(printf '%s' "$RESULT" | cut -f2)"
+      ;;
   esac
 done
 if [ -z "$URL" ]; then
@@ -79,6 +86,25 @@ trap 'rm -rf "$TMP"' EXIT INT TERM
 ASSET="${URL##*/}"
 echo "Downloading ${ASSET} ..."
 curl -fsSL -o "${TMP}/as.zip" "$URL"
+if [ -n "${SUMS_URL:-}" ]; then
+  echo "Verifying SHA-256 checksum ..."
+  curl -fsSL -o "${TMP}/SHA256SUMS.txt" "$SUMS_URL"
+  EXPECTED="$(awk -v a="$ASSET" '$2 == a {print tolower($1); exit}' "${TMP}/SHA256SUMS.txt")"
+  if [ -n "$EXPECTED" ]; then
+    if command -v sha256sum >/dev/null 2>&1; then
+      ACTUAL="$(sha256sum "${TMP}/as.zip" | awk '{print tolower($1)}')"
+    elif command -v shasum >/dev/null 2>&1; then
+      ACTUAL="$(shasum -a 256 "${TMP}/as.zip" | awk '{print tolower($1)}')"
+    else
+      ACTUAL="$(node -e 'const c=require("crypto"),f=require("fs");console.log(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "${TMP}/as.zip")"
+    fi
+    if [ "$ACTUAL" != "$EXPECTED" ]; then
+      echo "SHA-256 mismatch for ${ASSET}: expected ${EXPECTED}, got ${ACTUAL}" >&2
+      exit 1
+    fi
+    echo "SHA-256 verified: ${ACTUAL}"
+  fi
+fi
 unzip -oq "${TMP}/as.zip" -d "$TMP"
 install -m 0755 "${TMP}/agent-switch" "${BIN_DIR}/agent-switch"
 # The short alias ships in the same package. A release older than the alias

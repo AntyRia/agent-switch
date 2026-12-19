@@ -333,13 +333,39 @@ fn process_image_path(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<
 /// escalating to SIGKILL — the next TUI must find the socket free, and the
 /// session state lives on disk anyway.
 #[cfg(not(windows))]
-fn stop_codex_pid(pid: u32, _image_dir: &Path) -> bool {
+fn unix_process_matches_codex(pid: libc::pid_t, image_dir: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline"))
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).replace('\0', " ").to_ascii_lowercase());
+    #[cfg(not(target_os = "linux"))]
+    let cmdline = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "args="])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase());
+    let Some(cmd) = cmdline else {
+        return false;
+    };
+    let want = image_dir.to_string_lossy().to_ascii_lowercase();
+    cmd.contains("codex") || (!want.is_empty() && cmd.contains(&want))
+}
+
+#[cfg(not(windows))]
+fn stop_codex_pid(pid: u32, image_dir: &Path) -> bool {
     use std::time::Duration;
+    if pid <= 1 {
+        return false;
+    }
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return false;
     };
     if unsafe { libc::kill(pid, 0) } != 0 {
         return false; // no such process: the pid file is stale
+    }
+    if !unix_process_matches_codex(pid, image_dir) {
+        return false; // PID was recycled by an unrelated process
     }
     let _ = unsafe { libc::kill(pid, libc::SIGTERM) };
     if wait_pid_gone(pid, 20, Duration::from_millis(100)) {

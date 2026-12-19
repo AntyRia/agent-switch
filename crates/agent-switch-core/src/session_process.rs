@@ -28,14 +28,28 @@ pub(crate) struct Snapshot {
 }
 
 pub(crate) fn is_agent(name: &str) -> bool {
+    is_exact_agent_bin(name) || is_node_bin(name)
+}
+
+/// True for the dedicated `claude` / `codex` executables (excluding generic `node`).
+fn is_exact_agent_bin(name: &str) -> bool {
     let name = name
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or(name)
         .to_ascii_lowercase();
-    matches!(name.as_str(), "claude" | "codex" | "node" | "node.exe")
+    matches!(name.as_str(), "claude" | "codex")
         || name.starts_with("claude.exe")
         || name.starts_with("codex.exe")
+}
+
+fn is_node_bin(name: &str) -> bool {
+    let name = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
+    matches!(name.as_str(), "node" | "node.exe")
 }
 
 /// The terminal emulators themselves — the window. A live emulator ancestor
@@ -333,10 +347,12 @@ fn all_processes() -> Snapshot {
                     }
                     CloseHandle(handle);
                 }
-                // Only the agents' command lines feed `complete`: the
-                // ownership scan's conservative "unknown" verdicts depend
-                // solely on the agents being readable.
-                if process.command.is_none() && is_agent(&process.name) {
+                // Only dedicated agent executables (claude/codex) or readable
+                // handles that unexpectedly failed to yield a command line flip
+                // `complete` to false. An unrelated elevated `node.exe`
+                // (OpenProcess -> ERROR_ACCESS_DENIED) must NOT lock out every
+                // closed session on the machine as `Unknown`.
+                if process.command.is_none() && is_exact_agent_bin(&process.name) {
                     result.complete = false;
                 }
             }
@@ -504,10 +520,15 @@ pub(crate) fn orphan_chain(processes: &[Process], pid: u32) -> (bool, Vec<u32>) 
     (false, launchers) // walked out of depth without a verdict → hosted
 }
 
-/// Best-effort terminate (the pool migration stop step). Returns true when
-/// the process is gone afterwards; a process that survived is reported so
-/// the caller can retry — never an error.
-pub(crate) fn kill_process(pid: u32) -> bool {
+/// Send a best-effort termination signal without waiting (used by both
+/// `kill_process` and `kill_processes_batch`). Returns `Ok(true)` if the
+/// process was already gone, `Ok(false)` if a signal was delivered and the
+/// caller should wait, or `Err(())` if termination was refused (e.g.
+/// access denied / invalid pid).
+fn signal_terminate(pid: u32) -> Result<bool, ()> {
+    if pid <= 1 || pid > i32::MAX as u32 {
+        return Err(());
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::CloseHandle;
@@ -517,24 +538,78 @@ pub(crate) fn kill_process(pid: u32) -> bool {
         unsafe {
             let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
             if handle.is_null() {
-                return true; // already gone
+                // ERROR_ACCESS_DENIED (5) means the process is STILL ALIVE
+                // (e.g. elevated); only report "already gone" when is_gone confirms it.
+                return if is_gone(pid) { Ok(true) } else { Err(()) };
             }
             let killed = TerminateProcess(handle, 1) != 0;
             CloseHandle(handle);
             if !killed {
-                return false;
+                return if is_gone(pid) { Ok(true) } else { Err(()) };
             }
+            Ok(false)
         }
     }
     #[cfg(not(windows))]
     {
-        // libc::kill — NOT the external `kill` binary: a slim container
-        // (rust:1-slim) ships neither procps' ps nor a kill util, and a
-        // missing binary silently turned every kill into a no-op.
-        let _ = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        // libc::kill — NOT the external `kill` binary.
+        let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        if rc != 0 && is_gone(pid) {
+            return Ok(true);
+        }
+        Ok(false)
     }
-    std::thread::sleep(std::time::Duration::from_millis(400));
-    is_gone(pid)
+}
+
+/// Best-effort terminate (the pool migration stop step). Returns true when
+/// the process is gone afterwards; a process that survived is reported so
+/// the caller can retry — never an error.
+pub(crate) fn kill_process(pid: u32) -> bool {
+    match signal_terminate(pid) {
+        Ok(true) => true,
+        Ok(false) => {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            is_gone(pid)
+        }
+        Err(()) => false,
+    }
+}
+
+/// Best-effort batch terminate: delivers signals to every pid first, then
+/// waits ONCE (up to 400 ms, polling every 50 ms) instead of sleeping 400 ms
+/// per process sequentially. Returns the subset of pids confirmed gone.
+pub(crate) fn kill_processes_batch(pids: &[u32]) -> Vec<u32> {
+    let mut gone = Vec::new();
+    let mut waiting = Vec::new();
+    for &pid in pids {
+        match signal_terminate(pid) {
+            Ok(true) => gone.push(pid),
+            Ok(false) => waiting.push(pid),
+            Err(()) => {}
+        }
+    }
+    if !waiting.is_empty() {
+        for _ in 0..8 {
+            waiting.retain(|&pid| {
+                if is_gone(pid) {
+                    gone.push(pid);
+                    false
+                } else {
+                    true
+                }
+            });
+            if waiting.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        for pid in waiting {
+            if is_gone(pid) {
+                gone.push(pid);
+            }
+        }
+    }
+    gone
 }
 
 #[cfg(target_os = "linux")]
@@ -546,22 +621,30 @@ fn is_gone(pid: u32) -> bool {
 
 #[cfg(all(unix, not(target_os = "linux")))]
 fn is_gone(pid: u32) -> bool {
-    // kill(0) reports existence. A non-zero rc is ESRCH (gone) or EPERM
-    // (alive, another user's process) — telling them apart needs errno,
-    // and Apple targets have no `__errno_location` (glibc-only). Every
-    // pid agent-switch checks is its own user's, so EPERM never applies
-    // in practice and rc != 0 means gone.
-    (unsafe { libc::kill(pid as libc::pid_t, 0) }) != 0
+    if pid <= 1 || pid > i32::MAX as u32 {
+        return true;
+    }
+    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    if rc == 0 {
+        return false;
+    }
+    // EPERM means the process exists (owned by another user); ESRCH means gone.
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::EPERM)
 }
 
 #[cfg(windows)]
 fn is_gone(pid: u32) -> bool {
-    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED};
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    if pid == 0 {
+        return true;
+    }
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
-            return true;
+            // ERROR_ACCESS_DENIED means the process IS alive (just elevated).
+            return std::io::Error::last_os_error().raw_os_error()
+                != Some(ERROR_ACCESS_DENIED as i32);
         }
         CloseHandle(handle);
         false

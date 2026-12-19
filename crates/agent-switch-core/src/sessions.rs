@@ -6,8 +6,9 @@
 //! an unknown shape still yields a session row (id from the file name,
 //! mtime for ordering) with best-effort cwd/preview fields.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 #[cfg(test)]
 use std::time::Duration;
 use std::time::SystemTime;
@@ -17,6 +18,7 @@ use crate::error::{Error, Result};
 use crate::profile_store::ProfileStore;
 
 /// One resumable conversation found in a profile's isolated home.
+#[derive(Clone)]
 pub struct Session {
     /// Session id (Claude transcript uuid / Codex session_meta id; falls
     /// back to the file name).
@@ -78,8 +80,20 @@ fn engine_key(engine: Engine) -> u8 {
 /// mtime (order-independent), so for larger pools the reads run on a bounded
 /// set of scoped threads — one worker per core, each handling a slice of the
 /// files. This is the hot path behind the Sessions page's 4 s poll.
+struct CachedSessionEntry {
+    mtime: SystemTime,
+    size: u64,
+    session: Option<Session>,
+}
+
+fn session_cache() -> &'static Mutex<HashMap<PathBuf, CachedSessionEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedSessionEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 pub fn list_sessions(store: &ProfileStore) -> Result<Vec<Session>> {
     let entries = session_file_entries(store)?;
+    let live_paths: HashSet<PathBuf> = entries.iter().map(|(p, _, _, _)| p.clone()).collect();
     let mut out: Vec<Session> = if entries.len() <= PARALLEL_PARSE_MIN {
         entries
             .into_iter()
@@ -112,6 +126,12 @@ pub fn list_sessions(store: &ProfileStore) -> Result<Vec<Session>> {
                 .collect()
         })
     };
+    // Evict stale entries for deleted transcript files so cache stays bounded.
+    if let Ok(mut cache) = session_cache().lock() {
+        if cache.len() > live_paths.len().saturating_add(64) {
+            cache.retain(|k, _| live_paths.contains(k));
+        }
+    }
     out.sort_by(|a, b| b.modified.cmp(&a.modified));
     // Codex writes a NEW rollout file on every resume but keeps the SAME
     // session id (`session_meta.payload.id`) and copies the full history into
@@ -281,18 +301,48 @@ fn session_from_file(
     profile_id: &str,
     home: &Path,
 ) -> Option<Session> {
-    let session = match engine {
+    let meta = std::fs::metadata(path).ok();
+    let mtime = meta
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+
+    if let Ok(cache) = session_cache().lock() {
+        if let Some(entry) = cache.get(path) {
+            if entry.mtime == mtime && entry.size == size {
+                return entry.session.clone().map(|mut s| {
+                    s.profile_id = profile_id.to_string();
+                    s.home = home.to_path_buf();
+                    s
+                });
+            }
+        }
+    }
+
+    let parsed = match engine {
         Engine::Claude => parse_claude_session(path),
         Engine::Codex => parse_codex_session(path),
-    }?;
-    let mut s = session;
-    s.profile_id = profile_id.to_string();
-    s.engine = engine;
-    s.home = home.to_path_buf();
-    s.modified = std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .unwrap_or(SystemTime::UNIX_EPOCH);
-    Some(s)
+    }
+    .map(|mut s| {
+        s.profile_id = profile_id.to_string();
+        s.engine = engine;
+        s.home = home.to_path_buf();
+        s.modified = mtime;
+        s
+    });
+
+    if let Ok(mut cache) = session_cache().lock() {
+        cache.insert(
+            path.to_path_buf(),
+            CachedSessionEntry {
+                mtime,
+                size,
+                session: parsed.clone(),
+            },
+        );
+    }
+    parsed
 }
 
 // ---------------------------------------------------------------------------
@@ -337,8 +387,13 @@ fn save_meta(store: &ProfileStore, meta: &SessionMeta) -> Result<()> {
         std::fs::create_dir_all(parent)
             .map_err(|e| Error::Other(format!("failed to create config dir: {e}")))?;
     }
-    std::fs::write(path, json)
+    let tmp = path.with_file_name(format!(".sessions-meta.json.tmp-{}", uuid::Uuid::new_v4()));
+    std::fs::write(&tmp, json)
         .map_err(|e| Error::Other(format!("failed to write session meta: {e}")))?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Error::Other(format!("failed to commit session meta: {e}")));
+    }
     Ok(())
 }
 
@@ -502,23 +557,32 @@ pub fn delete_session(store: &ProfileStore, session_id: &str) -> Result<usize> {
                 for path in files {
                     let stem = file_stem(&path);
                     let matches = match engine {
-                        // Claude transcripts are named exactly `<session-id>.jsonl`.
-                        Engine::Claude => stem == session_id,
-                        // Codex rollouts are named `rollout-…-<session-id>.jsonl`;
-                        // a dashed uuid does not survive `rollout_session_id`
-                        // (it takes the last '-' segment), so also match the
-                        // `-{id}` suffix directly.
+                        // Claude transcripts are named exactly `<session-id>.jsonl`
+                        // or declare `sessionId` in their header.
+                        Engine::Claude => {
+                            stem == session_id
+                                || session_from_file(&path, engine, "", &home_root)
+                                    .is_some_and(|s| s.session_id == session_id)
+                        }
+                        // Codex rollouts carry the authoritative id in `session_meta`
+                        // (fast via the mtime/size cache); also check exact stem / `-<id>`
+                        // suffix so unparseable rollouts can still be removed safely without
+                        // matching arbitrary short substrings inside unrelated filenames.
                         Engine::Codex => {
                             stem == session_id
-                                || stem.contains(session_id)
                                 || stem.ends_with(&format!("-{session_id}"))
                                 || rollout_session_id(&stem) == session_id
+                                || session_from_file(&path, engine, "", &home_root)
+                                    .is_some_and(|s| s.session_id == session_id)
                         }
                     };
                     if matches {
                         std::fs::remove_file(&path).map_err(|e| {
                             Error::Other(format!("failed to delete {}: {e}", path.display()))
                         })?;
+                        if let Ok(mut cache) = session_cache().lock() {
+                            cache.remove(&path);
+                        }
                         removed += 1;
                     }
                 }
@@ -573,24 +637,30 @@ pub fn clear_unpinned_sessions(store: &ProfileStore) -> Result<usize> {
                 };
                 for path in files {
                     let stem = file_stem(&path);
-                    // A Codex resume snapshot contains the root id before its
-                    // `_<new-id>` suffix; protect every snapshot belonging to
-                    // a pinned or currently-open session, not just the file
-                    // whose trailing id happens to match.
-                    let protected = |id: &str| match engine {
-                        Engine::Claude => stem == id,
-                        Engine::Codex => stem.contains(id),
+                    let parsed_id = session_from_file(&path, engine, "", &home_root)
+                        .map(|s| s.session_id);
+                    let id = parsed_id.unwrap_or_else(|| match engine {
+                        Engine::Claude => stem.clone(),
+                        Engine::Codex => rollout_session_id(&stem),
+                    });
+                    // Protect every snapshot belonging to a pinned or currently-open
+                    // session, matching by both authoritative parsed session_id and stem.
+                    let protected = |pid: &str| {
+                        id == pid
+                            || match engine {
+                                Engine::Claude => stem == pid,
+                                Engine::Codex => {
+                                    stem == pid
+                                        || stem.ends_with(&format!("-{pid}"))
+                                        || stem.contains(pid)
+                                }
+                            }
                     };
-                    if keep.iter().any(|id| protected(id))
-                        || open_ids.iter().any(|id| protected(id))
+                    if keep.iter().any(|pid| protected(pid))
+                        || open_ids.iter().any(|pid| protected(pid))
                     {
                         continue;
                     }
-                    let id = match engine {
-                        // Claude transcripts are named exactly `<id>.jsonl`.
-                        Engine::Claude => stem,
-                        Engine::Codex => rollout_session_id(&stem),
-                    };
                     if let Err(e) = std::fs::remove_file(&path) {
                         failed += 1;
                         crate::logging::warn(&format!(
@@ -598,6 +668,9 @@ pub fn clear_unpinned_sessions(store: &ProfileStore) -> Result<usize> {
                             path.display()
                         ));
                         continue;
+                    }
+                    if let Ok(mut cache) = session_cache().lock() {
+                        cache.remove(&path);
                     }
                     removed.insert(id);
                 }

@@ -42,8 +42,28 @@
 //! profile .toml file is created, modified or deleted.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+static LAUNCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+async fn blocking<F, T>(f: F) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("background task failed: {e}"))?
+}
+
+fn deserialize_maybe_string<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(deserializer)?))
+}
 
 use serde::{Deserialize, Serialize};
 use tauri::Emitter;
@@ -157,8 +177,10 @@ pub struct ProviderIn {
     #[serde(default)]
     pub auth_mode: Option<String>,
     /// Extra CA bundle the CLI must trust (self-hosted HTTPS).
-    #[serde(default)]
-    pub ca_cert: Option<String>,
+    /// `None` = field omitted by a legacy frontend (preserve stored value);
+    /// `Some(None)` / `Some(Some(""))` = user explicitly cleared it.
+    #[serde(default, deserialize_with = "deserialize_maybe_string")]
+    pub ca_cert: Option<Option<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -397,7 +419,11 @@ fn profile_in(p: ProfileIn) -> Profile {
                 .auth_mode
                 .filter(|k| !k.trim().is_empty())
                 .map(|k| k.trim().to_ascii_lowercase()),
-            ca_cert: p.provider.ca_cert.filter(|k| !k.trim().is_empty()),
+            ca_cert: p
+                .provider
+                .ca_cert
+                .flatten()
+                .filter(|k| !k.trim().is_empty()),
         },
         model: agent_switch_core::profile::ModelConfig {
             default: p.model.default,
@@ -435,37 +461,43 @@ fn profile_in(p: ProfileIn) -> Profile {
 /// All parseable profiles, sorted by id.
 #[tauri::command]
 pub async fn list_profiles() -> Result<Vec<ProfileView>, String> {
-    let profiles = ProfileStore::new().list().map_err(|e| e.to_string())?;
-    Ok(profiles
-        .iter()
-        .map(|p| ProfileView {
-            id: p.id.clone(),
-            name: p.name.clone(),
-            description: p.description.clone(),
-            model: p.model.default.clone(),
-            base_url: p.provider.base_url.clone(),
-            provider_type: p.provider.provider_type.clone(),
-            cli: p.engine().value().to_string(),
-            has_api_key: p
-                .provider
-                .api_key
-                .as_deref()
-                .map(|k| !k.is_empty())
-                .unwrap_or(false)
-                || p.provider
-                    .api_key_env
+    blocking(|| {
+        let profiles = ProfileStore::new().list().map_err(|e| e.to_string())?;
+        Ok(profiles
+            .iter()
+            .map(|p| ProfileView {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                description: p.description.clone(),
+                model: p.model.default.clone(),
+                base_url: p.provider.base_url.clone(),
+                provider_type: p.provider.provider_type.clone(),
+                cli: p.engine().value().to_string(),
+                has_api_key: p
+                    .provider
+                    .api_key
                     .as_deref()
                     .map(|k| !k.is_empty())
-                    .unwrap_or(false),
-        })
-        .collect())
+                    .unwrap_or(false)
+                    || p.provider
+                        .api_key_env
+                        .as_deref()
+                        .map(|k| !k.is_empty())
+                        .unwrap_or(false),
+            })
+            .collect())
+    })
+    .await
 }
 
 /// One full profile (real api_key, "" when absent).
 #[tauri::command]
 pub async fn get_profile(id: String) -> Result<ProfileOut, String> {
-    let p = ProfileStore::new().get(&id).map_err(|e| e.to_string())?;
-    Ok(profile_out(&p))
+    blocking(move || {
+        let p = ProfileStore::new().get(&id).map_err(|e| e.to_string())?;
+        Ok(profile_out(&p))
+    })
+    .await
 }
 
 /// Validate and persist a profile. If the id already exists the file is
@@ -474,34 +506,41 @@ pub async fn get_profile(id: String) -> Result<ProfileOut, String> {
 /// a silent overwrite.
 #[tauri::command]
 pub async fn save_profile(p: ProfileIn, create: Option<bool>) -> Result<IdOut, String> {
-    let store = ProfileStore::new();
-    let mut profile = profile_in(p);
-    // Older frontends do not carry ca_cert yet and send nothing: keep the
-    // stored value instead of silently dropping it on every save.
-    if profile.provider.ca_cert.is_none() {
-        if let Ok(existing) = store.get(&profile.id) {
-            profile.provider.ca_cert = existing.provider.ca_cert;
+    blocking(move || {
+        let store = ProfileStore::new();
+        let ca_cert_omitted = p.provider.ca_cert.is_none();
+        let mut profile = profile_in(p);
+        // Only preserve existing ca_cert when a legacy frontend omitted the
+        // field entirely; an explicit `null` or `""` clears it as requested.
+        if ca_cert_omitted {
+            if let Ok(existing) = store.get(&profile.id) {
+                profile.provider.ca_cert = existing.provider.ca_cert;
+            }
         }
-    }
-    let id = profile.id.clone();
-    if create.unwrap_or(false) && store.path_for(&id).exists() {
-        return Err(format!("profile already exists: {id}"));
-    }
-    // old_id == profile.id means "in place update" (no rename bookkeeping).
-    let old = if store.path_for(&id).exists() {
-        Some(id.as_str())
-    } else {
-        None
-    };
-    store.save(&profile, old).map_err(|e| e.to_string())?;
-    Ok(IdOut { id })
+        let id = profile.id.clone();
+        ProfileStore::validate_id(&id).map_err(|e| e.to_string())?;
+        if create.unwrap_or(false) && store.path_for(&id).exists() {
+            return Err(format!("profile already exists: {id}"));
+        }
+        let old = if store.path_for(&id).exists() {
+            Some(id.as_str())
+        } else {
+            None
+        };
+        store.save(&profile, old).map_err(|e| e.to_string())?;
+        Ok(IdOut { id })
+    })
+    .await
 }
 
 /// Delete a profile by id.
 #[tauri::command]
 pub async fn delete_profile(id: String) -> Result<IdOut, String> {
-    ProfileStore::new().delete(&id).map_err(|e| e.to_string())?;
-    Ok(IdOut { id })
+    blocking(move || {
+        ProfileStore::new().delete(&id).map_err(|e| e.to_string())?;
+        Ok(IdOut { id })
+    })
+    .await
 }
 
 fn resolve_editor_key(literal: &str, env_name: Option<&str>) -> String {
@@ -516,24 +555,27 @@ fn resolve_editor_key(literal: &str, env_name: Option<&str>) -> String {
 /// <base_url>/v1/messages with a 1-token request.
 #[tauri::command]
 pub async fn test_connection(t: TestInput) -> Result<TestOut, String> {
-    let key = resolve_editor_key(&t.api_key, t.api_key_env.as_deref());
-    let engine = Engine::parse(&t.engine);
-    let official = t.provider_type.trim().eq_ignore_ascii_case("official");
-    let r = health::test_engine(
-        engine,
-        &t.base_url,
-        &key,
-        &t.model,
-        t.auth_mode.as_deref(),
-        official,
-        t.ca_cert.as_deref(),
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(TestOut {
-        ok: r.ok,
-        message: r.message,
-        model_count: r.model_count,
+    blocking(move || {
+        let key = resolve_editor_key(&t.api_key, t.api_key_env.as_deref());
+        let engine = Engine::parse(&t.engine);
+        let official = t.provider_type.trim().eq_ignore_ascii_case("official");
+        let r = health::test_engine(
+            engine,
+            &t.base_url,
+            &key,
+            &t.model,
+            t.auth_mode.as_deref(),
+            official,
+            t.ca_cert.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(TestOut {
+            ok: r.ok,
+            message: r.message,
+            model_count: r.model_count,
+        })
     })
+    .await
 }
 
 /// Fetch the provider's model list for the GIVEN fields. The engine picks
@@ -541,28 +583,31 @@ pub async fn test_connection(t: TestInput) -> Result<TestOut, String> {
 /// (each falls back to the other URL convention).
 #[tauri::command]
 pub async fn fetch_models(m: ModelsInput) -> Result<ModelsOut, String> {
-    let key = resolve_editor_key(&m.api_key, m.api_key_env.as_deref());
-    let engine = Engine::parse(&m.engine);
-    // Official claude always speaks the vendor's x-api-key convention.
-    let auth_mode = if m.provider_type.trim().eq_ignore_ascii_case("official") {
-        Some("api_key")
-    } else {
-        m.auth_mode.as_deref()
-    };
-    let r = agent_switch_core::models::fetch_models(
-        engine,
-        &m.base_url,
-        &key,
-        auth_mode,
-        m.ca_cert.as_deref(),
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(ModelsOut {
-        ok: r.ok,
-        message: r.message,
-        max_model_len: r.max_model_len,
-        models: r.models,
+    blocking(move || {
+        let key = resolve_editor_key(&m.api_key, m.api_key_env.as_deref());
+        let engine = Engine::parse(&m.engine);
+        // Official claude always speaks the vendor's x-api-key convention.
+        let auth_mode = if m.provider_type.trim().eq_ignore_ascii_case("official") {
+            Some("api_key")
+        } else {
+            m.auth_mode.as_deref()
+        };
+        let r = agent_switch_core::models::fetch_models(
+            engine,
+            &m.base_url,
+            &key,
+            auth_mode,
+            m.ca_cert.as_deref(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(ModelsOut {
+            ok: r.ok,
+            message: r.message,
+            max_model_len: r.max_model_len,
+            models: r.models,
+        })
     })
+    .await
 }
 
 /// Fields for a no-network recommendation (catalog + optional server hint).
@@ -606,11 +651,14 @@ pub struct CapabilitiesInput {
 pub async fn recommend_config(
     r: RecommendInput,
 ) -> Result<agent_switch_core::capabilities::Recommendation, String> {
-    Ok(agent_switch_core::capabilities::recommend(
-        Engine::parse(&r.engine),
-        r.model.trim(),
-        r.server_max_len,
-    ))
+    blocking(move || {
+        Ok(agent_switch_core::capabilities::recommend(
+            Engine::parse(&r.engine),
+            r.model.trim(),
+            r.server_max_len,
+        ))
+    })
+    .await
 }
 
 /// Catalog + (optional) provider probe for the selected model.
@@ -618,21 +666,24 @@ pub async fn recommend_config(
 pub async fn detect_capabilities(
     c: CapabilitiesInput,
 ) -> Result<agent_switch_core::capabilities::Capabilities, String> {
-    let key = resolve_editor_key(&c.api_key, c.api_key_env.as_deref());
-    let engine = Engine::parse(&c.engine);
-    let official = c.provider_type.trim().eq_ignore_ascii_case("official");
-    let input = agent_switch_core::capabilities::ProbeInput {
-        engine,
-        base_url: &c.base_url,
-        api_key: &key,
-        model: c.model.trim(),
-        auth_mode: c.auth_mode.as_deref(),
-        official,
-        ca_cert: c.ca_cert.as_deref(),
-        server_max_len: c.server_max_len,
-    };
-    agent_switch_core::capabilities::detect(&input, c.probe.unwrap_or(true))
-        .map_err(|e| e.to_string())
+    blocking(move || {
+        let key = resolve_editor_key(&c.api_key, c.api_key_env.as_deref());
+        let engine = Engine::parse(&c.engine);
+        let official = c.provider_type.trim().eq_ignore_ascii_case("official");
+        let input = agent_switch_core::capabilities::ProbeInput {
+            engine,
+            base_url: &c.base_url,
+            api_key: &key,
+            model: c.model.trim(),
+            auth_mode: c.auth_mode.as_deref(),
+            official,
+            ca_cert: c.ca_cert.as_deref(),
+            server_max_len: c.server_max_len,
+        };
+        agent_switch_core::capabilities::detect(&input, c.probe.unwrap_or(true))
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// The global launch settings with the caller's per-launch proxy choice
@@ -671,90 +722,89 @@ pub async fn launch_profile(
     workspace: Option<String>,
     use_proxy: Option<bool>,
 ) -> Result<LaunchOut, String> {
-    let store = ProfileStore::new();
-    let profile = store.get(&id).map_err(|e| e.to_string())?;
-    let workspace: PathBuf = match workspace {
-        Some(w) => PathBuf::from(w),
-        None => std::env::current_dir().map_err(|e| e.to_string())?,
-    };
-    // Codex only: keep the profile's model list fresh so the TUI /model
-    // catalog stays current. This must NEVER block the launch on a network
-    // round-trip — a slow or hung relay would otherwise stall the terminal
-    // open for up to the fetch timeout — so it runs on a detached thread and
-    // writes the refreshed list (atomically) for the NEXT launch. This launch
-    // uses the stored list as-is; the "fetch models" button in the editor
-    // still refreshes eagerly when the user wants to.
-    if profile.engine() == Engine::Codex && !profile.is_official() {
-        let store_bg = store.clone();
-        let profile_bg = profile.clone();
-        std::thread::spawn(move || {
-            let _ = agent_switch_core::models::sync_profile_models(&store_bg, &profile_bg);
-        });
-    }
-    // Global launch settings (dangerous-mode flag, proxy env, pinned
-    // terminal) apply to every launch; the caller's per-launch proxy choice
-    // overrides the global proxy setting.
-    let settings = settings_for_launch(Settings::load(), use_proxy)?;
-    let launch =
-        launcher::prepare_terminal_launch(&store, &profile, &settings, &workspace, &[], "start")
-            .map_err(|e| e.to_string())?;
-    // The key travels in the terminal process environment only — it is not
-    // written to the start script (spec §9).
-    let warning = match launcher::open_in_system_terminal(
-        &launch.script_path,
-        &workspace,
-        &launch.env,
-        &settings.terminal,
-    ) {
-        Ok(outcome) if outcome.used_fallback => Some(format!(
-            "configured terminal unavailable; opened in '{}' instead",
-            outcome.label
-        )),
-        Ok(_) => None,
-        Err(e) => Some(e.to_string()),
-    };
-    Ok(LaunchOut {
-        runtime_id: launch.runtime_id,
-        script_path: launch.script_path.to_string_lossy().into_owned(),
-        warning,
+    blocking(move || {
+        let store = ProfileStore::new();
+        let profile = store.get(&id).map_err(|e| e.to_string())?;
+        let workspace: PathBuf = match workspace {
+            Some(w) => PathBuf::from(w),
+            None => std::env::current_dir().map_err(|e| e.to_string())?,
+        };
+        if profile.engine() == Engine::Codex && !profile.is_official() {
+            let store_bg = store.clone();
+            let profile_bg = profile.clone();
+            std::thread::spawn(move || {
+                let _ = agent_switch_core::models::sync_profile_models(&store_bg, &profile_bg);
+            });
+        }
+        let settings = settings_for_launch(Settings::load(), use_proxy)?;
+        // Unique script stem prevents two rapid launches of the same profile
+        // from overwriting each other's start script before PowerShell reads it.
+        let seq = LAUNCH_SEQ.fetch_add(1, Ordering::Relaxed);
+        let stem = format!("start-{}-{seq}", std::process::id());
+        let launch = launcher::prepare_terminal_launch(
+            &store, &profile, &settings, &workspace, &[], &stem,
+        )
+        .map_err(|e| e.to_string())?;
+        let warning = match launcher::open_in_system_terminal(
+            &launch.script_path,
+            &workspace,
+            &launch.env,
+            &settings.terminal,
+        ) {
+            Ok(outcome) if outcome.used_fallback => Some(format!(
+                "configured terminal unavailable; opened in '{}' instead",
+                outcome.label
+            )),
+            Ok(_) => None,
+            Err(e) => Some(e.to_string()),
+        };
+        Ok(LaunchOut {
+            runtime_id: launch.runtime_id,
+            script_path: launch.script_path.to_string_lossy().into_owned(),
+            warning,
+        })
     })
+    .await
 }
 
 /// Official-account login for a profile: opens a terminal in the
 /// profile's isolated home running `codex login` / `claude` (login
-/// screen). The script carries ONLY the isolated-home env — no provider
-/// vars, no key: the subscription credential lands in that home and
-/// nowhere else.
+/// screen). Forwards the configured proxy so logins work behind a local proxy.
 #[tauri::command]
-pub async fn login_profile(id: String) -> Result<LaunchOut, String> {
-    let store = ProfileStore::new();
-    let profile = store.get(&id).map_err(|e| e.to_string())?;
-    let workspace = std::env::current_dir().map_err(|e| e.to_string())?;
-    let launch =
-        launcher::prepare_login(&store, &profile, &workspace).map_err(|e| e.to_string())?;
-    let warning = match launcher::open_in_system_terminal(
-        &launch.script_path,
-        &workspace,
-        &[],
-        &Settings::load().terminal,
-    ) {
-        Ok(outcome) => {
-            if outcome.used_fallback {
-                Some(format!(
-                    "configured terminal unavailable; opened in '{}' instead",
-                    outcome.label
-                ))
-            } else {
-                None
+pub async fn login_profile(id: String, use_proxy: Option<bool>) -> Result<LaunchOut, String> {
+    blocking(move || {
+        let store = ProfileStore::new();
+        let profile = store.get(&id).map_err(|e| e.to_string())?;
+        let workspace = std::env::current_dir().map_err(|e| e.to_string())?;
+        let settings = settings_for_launch(Settings::load(), use_proxy)?;
+        let launch =
+            launcher::prepare_login_with_settings(&store, &profile, &settings, &workspace)
+                .map_err(|e| e.to_string())?;
+        let warning = match launcher::open_in_system_terminal(
+            &launch.script_path,
+            &workspace,
+            &launch.env,
+            &settings.terminal,
+        ) {
+            Ok(outcome) => {
+                if outcome.used_fallback {
+                    Some(format!(
+                        "configured terminal unavailable; opened in '{}' instead",
+                        outcome.label
+                    ))
+                } else {
+                    None
+                }
             }
-        }
-        Err(e) => Some(e.to_string()),
-    };
-    Ok(LaunchOut {
-        runtime_id: launch.runtime_id,
-        script_path: launch.script_path.to_string_lossy().into_owned(),
-        warning,
+            Err(e) => Some(e.to_string()),
+        };
+        Ok(LaunchOut {
+            runtime_id: launch.runtime_id,
+            script_path: launch.script_path.to_string_lossy().into_owned(),
+            warning,
+        })
     })
+    .await
 }
 
 /// The conversation pool: every session found in the per-profile `rt/`
@@ -762,44 +812,48 @@ pub async fn login_profile(id: String) -> Result<LaunchOut, String> {
 /// provider type (chip data for the UI).
 #[tauri::command]
 pub async fn list_sessions() -> Result<Vec<SessionView>, String> {
-    let store = ProfileStore::new();
-    let profiles = store.list().unwrap_or_default();
-    let by_id: std::collections::HashMap<&str, &Profile> =
-        profiles.iter().map(|p| (p.id.as_str(), p)).collect();
-    let pool = agent_switch_core::sessions::list_sessions(&store).map_err(|e| e.to_string())?;
-    let meta = agent_switch_core::sessions::load_meta(&store);
-    // Sessions still running in a terminal (also prunes dead locks).
-    let activity = agent_switch_core::sessions::session_activities(&store);
-    Ok(pool
-        .into_iter()
-        .map(|s| {
-            let p = by_id.get(s.profile_id.as_str()).copied();
-            SessionView {
-                session_id: s.session_id.clone(),
-                engine: s.engine.value().to_string(),
-                profile_id: s.profile_id.clone(),
-                profile_name: p
-                    .map(|p| p.name.clone())
-                    .unwrap_or_else(|| s.profile_id.clone()),
-                provider_type: p
-                    .map(|p| p.provider.provider_type.clone())
-                    .unwrap_or_default(),
-                cwd: s.cwd,
-                preview: s.preview,
-                cli_version: s.cli_version,
-                modified: s
-                    .modified
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0),
-                resumable: p.is_some(),
-                pinned: meta.is_pinned(&s.session_id),
-                title: meta.titles.get(&s.session_id).cloned(),
-                open: activity.get(&s.session_id).is_open(),
-                activity: activity.get(&s.session_id).label().to_string(),
-            }
-        })
-        .collect())
+    blocking(|| {
+        let store = ProfileStore::new();
+        let profiles = store.list().unwrap_or_default();
+        let by_id: std::collections::HashMap<&str, &Profile> =
+            profiles.iter().map(|p| (p.id.as_str(), p)).collect();
+        let pool =
+            agent_switch_core::sessions::list_sessions(&store).map_err(|e| e.to_string())?;
+        let meta = agent_switch_core::sessions::load_meta(&store);
+        // Sessions still running in a terminal (also prunes dead locks).
+        let activity = agent_switch_core::sessions::session_activities(&store);
+        Ok(pool
+            .into_iter()
+            .map(|s| {
+                let p = by_id.get(s.profile_id.as_str()).copied();
+                SessionView {
+                    session_id: s.session_id.clone(),
+                    engine: s.engine.value().to_string(),
+                    profile_id: s.profile_id.clone(),
+                    profile_name: p
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| s.profile_id.clone()),
+                    provider_type: p
+                        .map(|p| p.provider.provider_type.clone())
+                        .unwrap_or_default(),
+                    cwd: s.cwd,
+                    preview: s.preview,
+                    cli_version: s.cli_version,
+                    modified: s
+                        .modified
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0),
+                    resumable: p.is_some(),
+                    pinned: meta.is_pinned(&s.session_id),
+                    title: meta.titles.get(&s.session_id).cloned(),
+                    open: activity.get(&s.session_id).is_open(),
+                    activity: activity.get(&s.session_id).label().to_string(),
+                }
+            })
+            .collect())
+    })
+    .await
 }
 
 /// Token usage per session (Claude transcript + Codex rollout parsers).
@@ -820,22 +874,24 @@ pub async fn list_session_usage() -> Result<Vec<agent_switch_core::usage::Sessio
 pub async fn get_server_cache(
     profile_id: String,
 ) -> Result<agent_switch_core::usage::ServerCacheStats, String> {
-    let profile = ProfileStore::new()
-        .get(&profile_id)
-        .map_err(|e| e.to_string())?;
-    let key = profile.provider.api_key.clone().or_else(|| {
-        profile
-            .provider
-            .api_key_env
-            .as_ref()
-            .and_then(|name| std::env::var(name).ok())
-    });
-    let base_url = profile.provider.base_url.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        agent_switch_core::usage::fetch_server_cache(&base_url, key.as_deref())
+    blocking(move || {
+        let profile = ProfileStore::new()
+            .get(&profile_id)
+            .map_err(|e| e.to_string())?;
+        let key = profile.provider.api_key.clone().or_else(|| {
+            profile
+                .provider
+                .api_key_env
+                .as_ref()
+                .and_then(|name| std::env::var(name).ok())
+        });
+        Ok(agent_switch_core::usage::fetch_server_cache(
+            &profile.provider.base_url,
+            key.as_deref(),
+            profile.provider.ca_cert.as_deref(),
+        ))
     })
     .await
-    .map_err(|e| e.to_string())
 }
 
 /// Export every assistant request across all sessions as CSV. The user
@@ -854,63 +910,80 @@ pub async fn export_usage_csv(path: String) -> Result<agent_switch_core::usage::
 /// Pin or unpin a pool session (persisted in sessions-meta.json).
 #[tauri::command]
 pub async fn set_session_pinned(session_id: String, pinned: bool) -> Result<(), String> {
-    let store = ProfileStore::new();
-    agent_switch_core::sessions::find_session(&store, &session_id).map_err(|e| e.to_string())?;
-    agent_switch_core::sessions::set_pinned(&store, &session_id, pinned).map_err(|e| e.to_string())
+    blocking(move || {
+        let store = ProfileStore::new();
+        agent_switch_core::sessions::find_session(&store, &session_id)
+            .map_err(|e| e.to_string())?;
+        agent_switch_core::sessions::set_pinned(&store, &session_id, pinned)
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Set a session's custom title; an empty title clears it.
 #[tauri::command]
 pub async fn set_session_title(session_id: String, title: String) -> Result<(), String> {
-    let store = ProfileStore::new();
-    agent_switch_core::sessions::find_session(&store, &session_id).map_err(|e| e.to_string())?;
-    agent_switch_core::sessions::set_title(&store, &session_id, &title).map_err(|e| e.to_string())
+    blocking(move || {
+        let store = ProfileStore::new();
+        agent_switch_core::sessions::find_session(&store, &session_id)
+            .map_err(|e| e.to_string())?;
+        agent_switch_core::sessions::set_title(&store, &session_id, &title)
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Delete a session: removes its transcript file(s) from the profile home
 /// and its pin/title meta. Nothing outside `rt/` is ever touched.
 #[tauri::command]
 pub async fn delete_session(session_id: String) -> Result<(), String> {
-    let store = ProfileStore::new();
-    agent_switch_core::sessions::find_session(&store, &session_id).map_err(|e| e.to_string())?;
-    agent_switch_core::sessions::delete_session(&store, &session_id).map_err(|e| e.to_string())?;
-    Ok(())
+    blocking(move || {
+        let store = ProfileStore::new();
+        agent_switch_core::sessions::find_session(&store, &session_id)
+            .map_err(|e| e.to_string())?;
+        agent_switch_core::sessions::delete_session(&store, &session_id)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .await
 }
 
 /// One-click cleanup: delete every pool session that is neither pinned nor
 /// currently open. Returns how many sessions were removed.
 #[tauri::command]
 pub async fn clear_unpinned_sessions() -> Result<usize, String> {
-    let store = ProfileStore::new();
-    agent_switch_core::sessions::clear_unpinned_sessions(&store).map_err(|e| e.to_string())
+    blocking(|| {
+        let store = ProfileStore::new();
+        agent_switch_core::sessions::clear_unpinned_sessions(&store).map_err(|e| e.to_string())
+    })
+    .await
 }
 
-/// Resume a session from the pool: same isolated-runtime launch flow as
-/// `launch_profile`, but in the session's original workspace (when it
-/// still exists) and with the engine's resume args appended. `use_proxy`
-/// overrides the global proxy setting for this launch only (see
-/// `settings_for_launch`).
+/// Resume a session from the pool.
 #[tauri::command]
 pub async fn resume_session(
     session_id: String,
     use_proxy: Option<bool>,
 ) -> Result<LaunchOut, String> {
-    let store = ProfileStore::new();
-    let session = agent_switch_core::sessions::find_session(&store, &session_id)
-        .map_err(|e| e.to_string())?;
-    let settings = settings_for_launch(Settings::load(), use_proxy)?;
-    let (launch, outcome) =
-        launcher::resume_in_terminal(&store, &session, &settings).map_err(|e| e.to_string())?;
-    Ok(LaunchOut {
-        runtime_id: launch.runtime_id,
-        script_path: launch.script_path.to_string_lossy().into_owned(),
-        warning: outcome.used_fallback.then(|| {
-            format!(
-                "configured terminal unavailable; opened in '{}' instead",
-                outcome.label
-            )
-        }),
+    blocking(move || {
+        let store = ProfileStore::new();
+        let session = agent_switch_core::sessions::find_session(&store, &session_id)
+            .map_err(|e| e.to_string())?;
+        let settings = settings_for_launch(Settings::load(), use_proxy)?;
+        let (launch, outcome) = launcher::resume_in_terminal(&store, &session, &settings)
+            .map_err(|e| e.to_string())?;
+        Ok(LaunchOut {
+            runtime_id: launch.runtime_id,
+            script_path: launch.script_path.to_string_lossy().into_owned(),
+            warning: outcome.used_fallback.then(|| {
+                format!(
+                    "configured terminal unavailable; opened in '{}' instead",
+                    outcome.label
+                )
+            }),
+        })
     })
+    .await
 }
 
 /// App/environment status for the UI header (both CLIs checked).
@@ -923,6 +996,7 @@ static STATUS_CACHE: Mutex<Option<(Instant, StatusOut)>> = Mutex::new(None);
 
 #[tauri::command]
 pub async fn get_status(force: Option<bool>) -> Result<StatusOut, String> {
+    blocking(move || {
     let force = force.unwrap_or(false);
     if force {
         // A forced refresh (the "re-detect" button after installing a
@@ -988,6 +1062,8 @@ pub async fn get_status(force: Option<bool>) -> Result<StatusOut, String> {
         *cache = Some((Instant::now(), out.clone()));
     }
     Ok(out)
+    })
+    .await
 }
 
 /// Read the global launch settings.
@@ -1067,6 +1143,7 @@ pub struct PoolStatusOut {
 /// Session pool status for the settings page.
 #[tauri::command]
 pub async fn get_pool_status() -> Result<PoolStatusOut, String> {
+    blocking(|| {
     let store = ProfileStore::new();
     let count_dirs = |dir: &std::path::Path| -> u64 {
         std::fs::read_dir(dir)
@@ -1112,6 +1189,8 @@ pub async fn get_pool_status() -> Result<PoolStatusOut, String> {
             open
         },
     })
+    })
+    .await
 }
 
 /// Move the session pool to `path`: persist the new pool path, stop every
@@ -1194,34 +1273,45 @@ pub async fn migrate_pool_to(
     .map_err(|e| e.to_string())?
 }
 
-/// Whether a path is an existing directory (settings page: the terminal
-/// and pool-path fields validate before saving).
+/// Whether a path exists on disk (file or directory — supports both Windows/
+/// Linux terminal executables like `wt.exe` and macOS `.app` bundles / pool dirs).
 #[tauri::command]
 pub async fn path_exists(path: String) -> bool {
-    std::path::Path::new(path.trim()).is_dir()
+    blocking(move || {
+        let p = path.trim();
+        Ok(!p.is_empty() && std::path::Path::new(p).exists())
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// Tail of the log file (same file the CLI `logs` command shows).
 #[tauri::command]
 pub async fn get_logs(lines: Option<usize>) -> Result<LogsOut, String> {
-    let path = logging::path().map(|p| p.to_string_lossy().into_owned());
-    Ok(LogsOut {
-        path,
-        lines: logging::recent_lines(lines.unwrap_or(200)),
+    blocking(move || {
+        let path = logging::path().map(|p| p.to_string_lossy().into_owned());
+        Ok(LogsOut {
+            path,
+            lines: logging::recent_lines(lines.unwrap_or(200)),
+        })
     })
+    .await
 }
 
 /// All known terminals found on this machine, in auto-detect order.
 #[tauri::command]
 pub async fn detect_terminals() -> Result<Vec<TerminalOut>, String> {
-    Ok(terminal::detect_terminals()
-        .into_iter()
-        .map(|t| TerminalOut {
-            label: t.label,
-            bin: t.bin,
-            path: t.path,
-        })
-        .collect())
+    blocking(|| {
+        Ok(terminal::detect_terminals()
+            .into_iter()
+            .map(|t| TerminalOut {
+                label: t.label,
+                bin: t.bin,
+                path: t.path,
+            })
+            .collect())
+    })
+    .await
 }
 
 /// ---------- Built-in updates ----------
@@ -1258,7 +1348,8 @@ pub struct UpdateInfo {
 /// cache so it costs no network most of the time. Sync on purpose: it runs
 /// on Tauri's command thread pool and must not block the UI thread.
 #[tauri::command]
-pub fn check_for_update(force: Option<bool>) -> Result<UpdateInfo, String> {
+pub async fn check_for_update(force: Option<bool>) -> Result<UpdateInfo, String> {
+    blocking(move || {
     let force = force.unwrap_or(false);
     match agent_switch_core::update::check(force, std::time::Duration::from_secs(10)) {
         agent_switch_core::update::CheckOutcome::Known { release, cached } => {
@@ -1286,6 +1377,8 @@ pub fn check_for_update(force: Option<bool>) -> Result<UpdateInfo, String> {
             cached: true,
         }),
     }
+    })
+    .await
 }
 
 /// Download + verify + install the latest version. Emits
@@ -1296,7 +1389,8 @@ pub fn check_for_update(force: Option<bool>) -> Result<UpdateInfo, String> {
 /// Windows a delayed NSIS installer is spawned and the app must exit too.
 /// The frontend calls exit_app() on success.
 #[tauri::command]
-pub fn start_update(app: tauri::AppHandle) -> Result<String, String> {
+pub async fn start_update(app: tauri::AppHandle) -> Result<String, String> {
+    blocking(move || {
     let release = match agent_switch_core::update::check(true, std::time::Duration::from_secs(10)) {
         agent_switch_core::update::CheckOutcome::Known { release, .. } => release,
         agent_switch_core::update::CheckOutcome::Unavailable => {
@@ -1347,18 +1441,15 @@ pub fn start_update(app: tauri::AppHandle) -> Result<String, String> {
             );
         })
         .map_err(|e| e.to_string())?;
-        match agent_switch_core::update::verify_against_sums(&release, &asset.name, &f) {
+        match agent_switch_core::update::verify_against_sums_strict(&release, &asset.name, &f) {
             Ok(digest) => {
-                if digest.is_none() {
-                    logging::info(
-                        "update: no published checksum for the asset — skipped verification",
-                    );
-                }
+                logging::info(&format!("update: SHA-256 verified ({digest})"));
                 file = f;
                 break;
             }
             Err(e) => {
                 if retries_left == 0 {
+                    let _ = std::fs::remove_dir_all(&dir);
                     return Err(e.to_string());
                 }
                 retries_left -= 1;
@@ -1400,6 +1491,8 @@ pub fn start_update(app: tauri::AppHandle) -> Result<String, String> {
             release.tag_name
         ))
     }
+    })
+    .await
 }
 
 /// Quit the app (the update flow calls it right after start_update, so the

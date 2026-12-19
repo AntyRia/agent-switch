@@ -101,8 +101,9 @@ pub fn stop_pool_sessions(store: &ProfileStore, homes: &[PathBuf]) -> Vec<Stoppe
                 pending.insert(process.pid, (id, process.name.clone()));
             }
         }
-        for (pid, (id, name)) in pending {
-            if crate::session_process::kill_process(pid) {
+        let pids: Vec<u32> = pending.keys().copied().collect();
+        for pid in crate::session_process::kill_processes_batch(&pids) {
+            if let Some((id, name)) = pending.remove(&pid) {
                 killed.insert(pid);
                 let entry = by_session
                     .entry(id.clone())
@@ -160,6 +161,13 @@ pub fn migrate_pool_homes(
         };
         if root == to {
             continue;
+        }
+        if to.starts_with(&root) || root.starts_with(&to) {
+            return Err(crate::error::Error::Other(format!(
+                "cannot migrate session pool between nested directories: {} -> {}",
+                root.display(),
+                to.display()
+            )));
         }
         // Collect first: moving an entry invalidates a live read_dir
         // iterator on Windows (FindNextFile may skip or stop early).
@@ -224,10 +232,25 @@ fn migrate_entry(from: &Path, dest: &Path) -> Result<String> {
 /// already exists (both dirs recursively; files renamed to
 /// `<name>.legacyN`), so a half-migrated layout never loses data.
 fn copy_tree(from: &Path, dest: &Path) -> Result<()> {
+    // Never follow symlinks / NTFS junctions into external trees (Codex daemon
+    // junctions are recreated by repair_codex_daemon_link after migration).
+    if std::fs::symlink_metadata(from)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
     if from.is_dir() {
         std::fs::create_dir_all(dest)?;
         for entry in std::fs::read_dir(from)? {
             let entry = entry?;
+            if entry
+                .file_type()
+                .map(|ft| ft.is_symlink())
+                .unwrap_or(false)
+            {
+                continue;
+            }
             let src = entry.path();
             let dst = dest.join(entry.file_name());
             if src.is_dir() && dst.is_dir() {

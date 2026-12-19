@@ -61,10 +61,19 @@ impl Settings {
     /// Load the settings; a missing file, an unreadable file or a corrupt
     /// file all yield the defaults (settings must never block a launch).
     pub fn load() -> Self {
-        fs::read_to_string(Self::path())
-            .ok()
-            .and_then(|s| toml::from_str(&s).ok())
-            .unwrap_or_default()
+        Self::load_strict().unwrap_or_default()
+    }
+
+    /// Parse `settings.toml` strictly, returning an error on invalid TOML so
+    /// `settings --edit` can surface syntax mistakes instead of silently
+    /// reverting to defaults.
+    pub fn load_strict() -> Result<Self> {
+        let path = Self::path();
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = fs::read_to_string(&path)?;
+        toml::from_str(&raw).map_err(crate::error::Error::Toml)
     }
 
     /// Persist atomically (temp + rename).
@@ -76,9 +85,12 @@ impl Settings {
         let text = toml::to_string_pretty(self).map_err(|e| {
             crate::error::Error::Other(format!("failed to serialize settings: {e}"))
         })?;
-        let tmp = path.with_extension("toml.tmp");
+        let tmp = path.with_file_name(format!(".settings.toml.tmp-{}", uuid::Uuid::new_v4()));
         fs::write(&tmp, text)?;
-        fs::rename(&tmp, &path)?;
+        if let Err(e) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
         Ok(())
     }
 

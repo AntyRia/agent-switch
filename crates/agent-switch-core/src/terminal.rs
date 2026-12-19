@@ -238,12 +238,22 @@ fn spawn(
                 a.extend(ps.iter().cloned());
                 a
             }
-            "alacritty" | "kitty" => {
+            "alacritty" => {
+                let mut a = vec![
+                    "--working-directory".to_string(),
+                    ws.clone(),
+                    "-e".to_string(),
+                ];
+                a.extend(ps.iter().cloned());
+                a
+            }
+            "kitty" => {
                 let mut a = vec!["-d".to_string(), ws.clone(), "--".to_string()];
                 a.extend(ps.iter().cloned());
                 a
             }
-            "powershell" => ps,
+            // `program` is already powershell.exe — pass only its flags, not a second "powershell".
+            "powershell" => ps[1..].to_vec(),
             "cmd" => {
                 let mut a = vec!["/C".to_string(), "start".to_string(), String::new()];
                 a.extend(ps.iter().cloned());
@@ -326,19 +336,40 @@ fn spawn(
         #[cfg(not(unix))]
         unreachable!()
     } else {
-        // Unix/macOS: terminal emulators do not pass the caller's
-        // environment through, so the secrets are exported inline in the
-        // launch payload (in-memory only, never written to the script).
+        // Unix/macOS non-AppleScript terminals: prefer the one-shot Unix
+        // socket bridge when `nc` is available so API keys never appear in
+        // `/proc/<pid>/cmdline` or `ps aux`. Fall back to inline exports only
+        // when no `nc` binary is present.
+        #[cfg(unix)]
+        let bridged_cmd: Option<String> = if !env.is_empty() {
+            which::which("nc").ok().and_then(|nc| {
+                start_env_bridge(env).ok().map(|socket| {
+                    format!(
+                        "set +x; unset AGENT_SWITCH_ENV_READY; eval \"$(\'{}\' -U \'{}\')\"; [ \"$AGENT_SWITCH_ENV_READY\" = 1 ] || exit 1; exec /bin/sh \'{}\'",
+                        sh_quote(&nc.to_string_lossy()),
+                        sh_quote(&socket.to_string_lossy()),
+                        sh_quote(&script)
+                    )
+                })
+            })
+        } else {
+            None
+        };
+        #[cfg(not(unix))]
+        let bridged_cmd: Option<String> = None;
+
         let exports = env
             .iter()
             .map(|(k, v)| format!("export {k}='{}'", sh_quote(v)))
             .collect::<Vec<_>>()
             .join("; ");
-        let shell_cmd = if exports.is_empty() {
-            format!("exec '{}'", sh_quote(&script))
-        } else {
-            format!("{exports}; exec '{}'", sh_quote(&script))
-        };
+        let shell_cmd = bridged_cmd.unwrap_or_else(|| {
+            if exports.is_empty() {
+                format!("exec '{}'", sh_quote(&script))
+            } else {
+                format!("{exports}; exec '{}'", sh_quote(&script))
+            }
+        });
         let payload = if exports.is_empty() {
             format!("source '{}'", sh_quote(&script))
         } else {
@@ -376,7 +407,17 @@ fn spawn(
                 c.arg("-x").arg("sh").arg("-c").arg(&shell_cmd);
                 c
             }
-            "alacritty" | "kitty" => {
+            "alacritty" => {
+                let mut c = std::process::Command::new(&program);
+                c.arg("--working-directory")
+                    .arg(&ws)
+                    .arg("-e")
+                    .arg("sh")
+                    .arg("-c")
+                    .arg(&shell_cmd);
+                c
+            }
+            "kitty" => {
                 let mut c = std::process::Command::new(&program);
                 c.arg("-d")
                     .arg(&ws)

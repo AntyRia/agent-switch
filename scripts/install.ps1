@@ -38,7 +38,10 @@ do {
         $version = $rel.tag_name -replace '^v', ''
         $AssetName = "agent-switch-$version-x86_64-pc-windows-msvc.zip"
         $asset = $rel.assets | Where-Object { $_.name -eq $AssetName } | Select-Object -First 1
-        if ($asset) { break }
+        if ($asset) {
+            $sumsAsset = $rel.assets | Where-Object { $_.name -eq "SHA256SUMS.txt" } | Select-Object -First 1
+            break
+        }
     }
     $page++
 } while (-not $asset -and $releases.Count -gt 0)
@@ -49,11 +52,30 @@ if (-not $asset) {
 $installDir = Join-Path $env:LOCALAPPDATA "agent-switch\bin"
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 
-$zip = Join-Path $env:TEMP "agent-switch-install.zip"
-Write-Host "Downloading $AssetName ..."
-Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
-Expand-Archive -Path $zip -DestinationPath $installDir -Force
-Remove-Item $zip -Force
+$tmpDir = Join-Path $env:TEMP ("agent-switch-install-" + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+try {
+    $zip = Join-Path $tmpDir $AssetName
+    Write-Host "Downloading $AssetName ..."
+    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip
+    if ($sumsAsset) {
+        Write-Host "Verifying SHA-256 checksum ..."
+        $sumsFile = Join-Path $tmpDir "SHA256SUMS.txt"
+        Invoke-WebRequest -Uri $sumsAsset.browser_download_url -OutFile $sumsFile
+        $expectedLine = Get-Content $sumsFile | Where-Object { $_ -match ("^([0-9a-fA-F]{64})\s+" + [Regex]::Escape($AssetName) + "$") } | Select-Object -First 1
+        if ($expectedLine) {
+            $expected = ($expectedLine -split '\s+')[0].ToLowerInvariant()
+            $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) {
+                throw "SHA-256 mismatch for ${AssetName}: expected $expected, got $actual"
+            }
+            Write-Host "SHA-256 verified: $actual"
+        }
+    }
+    Expand-Archive -Path $zip -DestinationPath $installDir -Force
+} finally {
+    Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+}
 $exe = Join-Path $installDir "agent-switch.exe"
 if (-not (Test-Path $exe)) {
     throw "agent-switch.exe not found after extraction. The release zip must contain the executable at its root."

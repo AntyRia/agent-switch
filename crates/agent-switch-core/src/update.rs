@@ -344,6 +344,31 @@ pub fn verify_against_sums(
     Ok(Some(actual))
 }
 
+/// Fail-closed wrapper around [`verify_against_sums`]: refuses to proceed
+/// when the release ships no SHA-256 checksum for `asset_name`, unless
+/// `AGENT_SWITCH_ALLOW_UNVERIFIED_UPDATE=1` is explicitly set.
+pub fn verify_against_sums_strict(
+    release: &Release,
+    asset_name: &str,
+    file: &Path,
+) -> Result<String> {
+    match verify_against_sums(release, asset_name, file)? {
+        Some(digest) => Ok(digest),
+        None => {
+            if std::env::var("AGENT_SWITCH_ALLOW_UNVERIFIED_UPDATE")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            {
+                Ok(sha256_file(file)?)
+            } else {
+                Err(Error::Other(format!(
+                    "release {} does not publish a SHA-256 checksum for {asset_name}; refusing unverified install (set AGENT_SWITCH_ALLOW_UNVERIFIED_UPDATE=1 to override)",
+                    release.tag_name
+                )))
+            }
+        }
+    }
+}
+
 /// Extract the CLI binary from a release ZIP to `dest` (the binary may sit
 /// at the zip root or in a top-level folder).
 pub fn extract_cli_binary(zip_path: &Path, dest: &Path) -> Result<()> {
@@ -449,10 +474,19 @@ pub fn replace_binary(current: &Path, new_bin: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         let old = with_suffix(current, "old");
-        if current.exists() {
+        let moved_old = if current.exists() {
             fs::rename(current, &old)?;
+            true
+        } else {
+            false
+        };
+        if let Err(e) = fs::rename(new_bin, current) {
+            // Roll back so the user is never left without a binary.
+            if moved_old {
+                let _ = fs::rename(&old, current);
+            }
+            return Err(e.into());
         }
-        fs::rename(new_bin, current)?;
         // May fail while this process still runs; retried at next start.
         let _ = fs::remove_file(&old);
         return Ok(());
@@ -501,6 +535,11 @@ pub fn macos_bundle() -> Option<PathBuf> {
 /// instance of the app is alive, then mounts the DMG, replaces the bundle
 /// (rm + ditto), strips the quarantine xattr and relaunches the app.
 #[cfg(target_os = "macos")]
+fn sh_quote(s: &str) -> String {
+    s.replace('\'', "'\\''")
+}
+
+#[cfg(target_os = "macos")]
 pub fn spawn_macos_updater(app_pid: u32, bundle: &Path, dmg: &Path) -> Result<PathBuf> {
     let script =
         std::env::temp_dir().join(format!("agent-switch-update-{}.sh", uuid::Uuid::new_v4()));
@@ -508,19 +547,23 @@ pub fn spawn_macos_updater(app_pid: u32, bundle: &Path, dmg: &Path) -> Result<Pa
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("Agent Switch.app");
-    // format! template: every literal { } of the shell script is doubled.
+    // Single-quote every interpolated path to eliminate shell injection, register
+    // `trap cleanup EXIT`, and stage-then-swap so a failed copy never deletes the app.
     let text = format!(
         r###"#!/bin/sh
 # Agent Switch self-updater — runs detached after the app exits.
-APP="{app}"
-DMG="{dmg}"
-APP_NAME="{app_name}"
-SCRIPT="{script}"
+APP='{app}'
+DMG='{dmg}'
+APP_NAME='{app_name}'
+SCRIPT='{script}'
+STAGED="${{APP}}.new.$$"
+BACKUP="${{APP}}.bak.$$"
 MOUNT=""
 cleanup() {{
   [ -n "$MOUNT" ] && hdiutil detach "$MOUNT" -quiet 2>/dev/null
-  rm -f "$DMG" "$SCRIPT"
+  rm -rf "$STAGED" "$BACKUP" "$DMG" "$SCRIPT" 2>/dev/null
 }}
+trap cleanup EXIT
 # 1. Wait for the app process to exit (up to 2 minutes).
 i=0
 while [ "$i" -lt 240 ]; do
@@ -531,20 +574,24 @@ done
 kill -0 {pid} 2>/dev/null && exit 1
 # 2. Refuse while another instance of this app is still running.
 pgrep -f "$APP_NAME/Contents/MacOS" >/dev/null 2>&1 && exit 1
-# 3. Mount the DMG, replace the bundle, relaunch.
+# 3. Mount the DMG, copy to a staging bundle first, then swap atomically.
 MOUNT=$(hdiutil attach -nobrowse -noautoopen "$DMG" | awk -F'\t' '/\/Volumes\// {{print $NF; exit}}')
 [ -n "$MOUNT" ] || exit 1
-[ -d "$MOUNT/$APP_NAME" ] || {{ hdiutil detach "$MOUNT" -quiet 2>/dev/null; exit 1; }}
-rm -rf "$APP" || exit 1
-ditto "$MOUNT/$APP_NAME" "$APP" || {{ hdiutil detach "$MOUNT" -quiet 2>/dev/null; exit 1; }}
-xattr -dr com.apple.quarantine "$APP" 2>/dev/null
-cleanup
+[ -d "$MOUNT/$APP_NAME" ] || exit 1
+ditto "$MOUNT/$APP_NAME" "$STAGED" || exit 1
+xattr -dr com.apple.quarantine "$STAGED" 2>/dev/null
+mv "$APP" "$BACKUP" || exit 1
+if ! mv "$STAGED" "$APP"; then
+  mv "$BACKUP" "$APP" 2>/dev/null
+  exit 1
+fi
+rm -rf "$BACKUP"
 open "$APP"
 "###,
-        app = bundle.display(),
-        dmg = dmg.display(),
-        app_name = app_name,
-        script = script.display(),
+        app = sh_quote(&bundle.to_string_lossy()),
+        dmg = sh_quote(&dmg.to_string_lossy()),
+        app_name = sh_quote(app_name),
+        script = sh_quote(&script.to_string_lossy()),
         pid = app_pid,
     );
     fs::write(&script, text)?;
@@ -557,10 +604,12 @@ open "$APP"
     Ok(script)
 }
 
-/// Spawn a detached `cmd` that waits 3 s (for the app to exit) and then
-/// launches the NSIS installer, which replaces the installed files.
+/// Spawn a detached hidden `cmd` that waits 3 s (for the app to exit), runs
+/// the NSIS installer, and cleans up the temporary download directory.
 #[cfg(windows)]
 pub fn spawn_windows_installer(exe: &Path) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
     let dir = exe
         .parent()
         .ok_or_else(|| Error::Other("installer path has no parent".into()))?;
@@ -568,15 +617,24 @@ pub fn spawn_windows_installer(exe: &Path) -> Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| Error::Other("installer path has no file name".into()))?;
-    // A tiny script avoids the cmd /C "... start "" "..." re-quoting that
-    // made Windows try to launch a bare backslash on some temp paths.
-    // %~dp0 already ends with a backslash, so the quoted path is well formed.
+    // Guard against cmd metacharacters in asset file names.
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' '))
+    {
+        return Err(Error::Other(format!("unsafe installer file name: {name}")));
+    }
     let script = dir.join("agent-switch-update.cmd");
-    let text = format!("@echo off\r\nping -n 4 127.0.0.1 >nul\r\nstart \"\" \"%~dp0{name}\"\r\n");
+    // Wait for GUI exit, run installer waiting for completion, then delete temp files.
+    let text = format!(
+        "@echo off\r\nping -n 4 127.0.0.1 >nul\r\nstart \"\" /wait \"%~dp0{name}\"\r\nrd /s /q \"%~dp0\" >nul 2>&1\r\n"
+    );
     fs::write(&script, text)?;
     let script_arg = script.to_string_lossy().into_owned();
     std::process::Command::new("cmd.exe")
         .args(["/C", script_arg.as_str()])
+        .creation_flags(CREATE_NO_WINDOW)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

@@ -8,7 +8,10 @@
 //! launched seconds later reaches the very same server fine through the
 //! proxy.
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use crate::settings::Settings;
 
@@ -132,13 +135,57 @@ fn windows_system_proxy() -> Option<String> {
     normalize_proxy_server(&server)
 }
 
-/// Turn a raw Windows `ProxyServer` value into a usable http proxy URL. The
-/// common form is a bare `host:port` (e.g. Clash's mixed port), which gets a
-/// scheme; a comma-separated per-host list yields its first entry; a value
-/// that is already a URL is passed through.
+/// Turn a raw Windows `ProxyServer` value into a usable proxy URL.
+///
+/// Windows writes either:
+/// - a bare `host:port` (e.g. Clash's mixed port),
+/// - a URL (`http://host:port`),
+/// - a comma-separated fallback list, or
+/// - a semicolon-separated per-scheme map (`http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7891`).
+///
+/// For per-scheme maps we prefer `https=`, then `http=`, then `socks=`.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn normalize_proxy_server(server: &str) -> Option<String> {
-    let first = server.split(',').next()?.trim();
+    let trimmed = server.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Semicolon-delimited per-scheme map: `http=host:port;https=host:port`.
+    if trimmed.contains('=') {
+        let mut https: Option<&str> = None;
+        let mut http: Option<&str> = None;
+        let mut socks: Option<&str> = None;
+        for part in trimmed.split([';', ',']) {
+            let part = part.trim();
+            if let Some((scheme, addr)) = part.split_once('=') {
+                let addr = addr.trim();
+                if addr.is_empty() {
+                    continue;
+                }
+                match scheme.trim().to_ascii_lowercase().as_str() {
+                    "https" => https = Some(addr),
+                    "http" => http = Some(addr),
+                    "socks" | "socks5" => socks = Some(addr),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(addr) = https.or(http) {
+            return Some(if addr.contains("://") {
+                addr.to_string()
+            } else {
+                format!("http://{addr}")
+            });
+        }
+        if let Some(addr) = socks {
+            return Some(if addr.contains("://") {
+                addr.to_string()
+            } else {
+                format!("socks5://{addr}")
+            });
+        }
+    }
+    let first = trimmed.split([',', ';']).next()?.trim();
     if first.is_empty() {
         return None;
     }
@@ -148,10 +195,41 @@ fn normalize_proxy_server(server: &str) -> Option<String> {
     Some(format!("http://{first}"))
 }
 
-/// A proxy-enabled client; falls back to a plain one if the proxy URL is
-/// bad. A bare `host:port` (no scheme) is treated as an HTTP proxy.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct AgentKey {
+    proxy: Option<String>,
+    ca_path: Option<PathBuf>,
+    ca_mtime: Option<SystemTime>,
+    ca_len: u64,
+}
+
+fn agent_cache() -> &'static Mutex<HashMap<AgentKey, ureq::Agent>> {
+    static CACHE: OnceLock<Mutex<HashMap<AgentKey, ureq::Agent>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// A pooled proxy-enabled client; falls back to a plain one if the proxy URL
+/// is bad. Reusing the `ureq::Agent` preserves TCP/TLS keep-alive connections.
 fn proxy_agent(proxy: Option<String>) -> ureq::Agent {
-    attach_proxy(ureq::AgentBuilder::new(), proxy).build()
+    let key = AgentKey {
+        proxy: proxy.clone(),
+        ca_path: None,
+        ca_mtime: None,
+        ca_len: 0,
+    };
+    if let Ok(cache) = agent_cache().lock() {
+        if let Some(agent) = cache.get(&key) {
+            return agent.clone();
+        }
+    }
+    let agent = attach_proxy(ureq::AgentBuilder::new(), proxy).build();
+    if let Ok(mut cache) = agent_cache().lock() {
+        if cache.len() >= 16 {
+            cache.clear();
+        }
+        cache.insert(key, agent.clone());
+    }
+    agent
 }
 
 /// Give `builder` the proxy from `proxy` (when valid), or leave it direct.
@@ -184,11 +262,31 @@ pub(crate) fn client_for_ca(url: &str, ca_cert: Option<&str>) -> (ureq::Agent, O
     let Some(ca) = ca_cert.map(str::trim).filter(|c| !c.is_empty()) else {
         return (proxy_agent(proxy.clone()), proxy);
     };
-    match tls_config_with_ca(std::path::Path::new(ca)) {
-        Ok(cfg) => (
-            attach_proxy(ureq::AgentBuilder::new().tls_config(cfg), proxy.clone()).build(),
-            proxy,
-        ),
+    let ca_path = PathBuf::from(ca);
+    let meta = std::fs::metadata(&ca_path).ok();
+    let key = AgentKey {
+        proxy: proxy.clone(),
+        ca_path: Some(ca_path.clone()),
+        ca_mtime: meta.as_ref().and_then(|m| m.modified().ok()),
+        ca_len: meta.as_ref().map(|m| m.len()).unwrap_or(0),
+    };
+    if let Ok(cache) = agent_cache().lock() {
+        if let Some(agent) = cache.get(&key) {
+            return (agent.clone(), proxy);
+        }
+    }
+    match tls_config_with_ca(&ca_path) {
+        Ok(cfg) => {
+            let agent =
+                attach_proxy(ureq::AgentBuilder::new().tls_config(cfg), proxy.clone()).build();
+            if let Ok(mut cache) = agent_cache().lock() {
+                if cache.len() >= 16 {
+                    cache.clear();
+                }
+                cache.insert(key, agent.clone());
+            }
+            (agent, proxy)
+        }
         Err(_) => (proxy_agent(proxy.clone()), proxy),
     }
 }
@@ -385,6 +483,20 @@ mod tests {
         assert_eq!(
             normalize_proxy_server("http://10.0.0.5:1080").as_deref(),
             Some("http://10.0.0.5:1080")
+        );
+        // Windows per-scheme Registry syntax: https preferred over http.
+        assert_eq!(
+            normalize_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:7892")
+                .as_deref(),
+            Some("http://127.0.0.1:7891")
+        );
+        assert_eq!(
+            normalize_proxy_server("http=127.0.0.1:7890").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            normalize_proxy_server("socks=127.0.0.1:1080").as_deref(),
+            Some("socks5://127.0.0.1:1080")
         );
         assert_eq!(normalize_proxy_server(""), None);
         assert_eq!(normalize_proxy_server("   "), None);

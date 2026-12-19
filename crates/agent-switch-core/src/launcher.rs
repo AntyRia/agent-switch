@@ -712,6 +712,15 @@ pub fn login_args(engine: Engine) -> Vec<String> {
 /// inherited so the interactive browser flow stays visible. Waits for the
 /// CLI and returns its exit code.
 pub fn login_in_runtime(runtime: &Runtime, profile: &Profile, workspace: &Path) -> Result<i32> {
+    login_in_runtime_with_settings(runtime, profile, &Settings::load(), workspace)
+}
+
+pub fn login_in_runtime_with_settings(
+    runtime: &Runtime,
+    profile: &Profile,
+    settings: &Settings,
+    workspace: &Path,
+) -> Result<i32> {
     let engine = runtime.engine;
     crate::cli_health::ensure_ready(engine)?;
     if matches!(engine, Engine::Claude) {
@@ -735,6 +744,10 @@ pub fn login_in_runtime(runtime: &Runtime, profile: &Profile, workspace: &Path) 
     cmd.envs(sanitized_child_env());
     cmd.current_dir(workspace)
         .env(engine.home_env(), &runtime.home);
+    // Forward configured proxy so official OAuth login works behind a local proxy.
+    for (k, v) in proxy_env_pairs(settings) {
+        cmd.env(k, v);
+    }
     for arg in login_args(engine) {
         cmd.arg(arg);
     }
@@ -755,6 +768,16 @@ pub fn login_in_runtime(runtime: &Runtime, profile: &Profile, workspace: &Path) 
 pub fn prepare_login(
     store: &ProfileStore,
     profile: &Profile,
+    workspace: &Path,
+) -> Result<TerminalLaunch> {
+    let settings = store.settings();
+    prepare_login_with_settings(store, profile, &settings, workspace)
+}
+
+pub fn prepare_login_with_settings(
+    store: &ProfileStore,
+    profile: &Profile,
+    settings: &Settings,
     workspace: &Path,
 ) -> Result<TerminalLaunch> {
     let runtime = create_runtime(store, profile, workspace)?;
@@ -781,11 +804,12 @@ pub fn prepare_login(
         profile.id,
         script_path.display()
     ));
+    // Forward configured proxy so official OAuth login works behind a local proxy.
     Ok(TerminalLaunch {
         runtime_id,
         script_path,
         runtime,
-        env: Vec::new(),
+        env: proxy_env_pairs(settings),
     })
 }
 

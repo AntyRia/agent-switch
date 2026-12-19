@@ -136,8 +136,28 @@ impl ProfileStore {
     pub fn ensure_runtime_root(&self) -> Result<()> {
         let rt = self.runtime_dir();
         fs::create_dir_all(&rt)?;
-        let profiles = self.list().unwrap_or_default();
         let legacy = self.root.join("runtime");
+        // Fast path: when there is no legacy `runtime/` dir and every entry
+        // already inside `rt/` is a compact name (<= 16 chars), skip parsing
+        // every profile TOML file on disk (this runs on every 4 s poll).
+        let legacy_exists = legacy.is_dir();
+        if !legacy_exists {
+            let needs_compact_migration = fs::read_dir(&rt)
+                .ok()
+                .map(|entries| {
+                    entries.flatten().any(|e| {
+                        e.path().is_dir()
+                            && e.file_name()
+                                .to_str()
+                                .is_some_and(|n| n.len() > 8)
+                    })
+                })
+                .unwrap_or(false);
+            if !needs_compact_migration {
+                return Ok(());
+            }
+        }
+        let profiles = self.list().unwrap_or_default();
         if legacy.is_dir() {
             // A custom pool dir can be the legacy dir itself; moving an
             // entry onto itself would fail (or spin), so skip the block.
@@ -252,6 +272,22 @@ impl ProfileStore {
         Ok(())
     }
 
+    /// Validate a profile id against the safe character set before turning it
+    /// into a filesystem path (prevents path traversal like `../settings`).
+    pub fn validate_id(id: &str) -> Result<()> {
+        if id.is_empty()
+            || id.len() > validation::MAX_ID_LEN
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        {
+            return Err(Error::Validation(format!(
+                "invalid profile id: {id:?} (only a-z, 0-9, '-' and '_' are allowed)"
+            )));
+        }
+        Ok(())
+    }
+
     pub fn path_for(&self, id: &str) -> PathBuf {
         self.profiles_dir().join(format!("{id}.toml"))
     }
@@ -289,6 +325,7 @@ impl ProfileStore {
     }
 
     pub fn get(&self, id: &str) -> Result<Profile> {
+        Self::validate_id(id)?;
         let path = self.path_for(id);
         if !path.exists() {
             return Err(Error::ProfileNotFound(id.to_string()));
@@ -312,27 +349,52 @@ impl ProfileStore {
             return Err(Error::Validation(errors.join("; ")));
         }
         self.init()?;
+        let path = self.path_for(&profile.id);
+        // Unique temp file avoids collisions between concurrent writers (e.g.
+        // background model sync and a GUI save). Create with mode 0o600 on Unix
+        // before writing secrets so there is no world-readable window.
+        let tmp = self.profiles_dir().join(format!(
+            ".{}.toml.tmp-{}",
+            profile.id,
+            uuid::Uuid::new_v4()
+        ));
+        let serialized = profile.to_toml();
+        let write_result = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut opts = fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp)?;
+            f.write_all(serialized.as_bytes())?;
+            f.sync_all()?;
+            Ok(())
+        })();
+        if let Err(e) = write_result {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        if let Err(e) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        // Only remove the old file after the new file is safely persisted.
         if let Some(old) = old_id {
-            if !old.is_empty() && old != profile.id {
+            if !old.is_empty() && old != profile.id && Self::validate_id(old).is_ok() {
                 let old_path = self.path_for(old);
                 if old_path.exists() {
-                    fs::remove_file(&old_path)?;
+                    let _ = fs::remove_file(&old_path);
                 }
             }
         }
-        let path = self.path_for(&profile.id);
-        let tmp = path.with_extension("toml.tmp");
-        fs::write(&tmp, profile.to_toml())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-        }
-        fs::rename(&tmp, &path)?;
         Ok(path)
     }
 
     pub fn delete(&self, id: &str) -> Result<()> {
+        Self::validate_id(id)?;
         let path = self.path_for(id);
         if !path.exists() {
             return Err(Error::ProfileNotFound(id.to_string()));
@@ -628,6 +690,21 @@ mod tests {
             store.delete("nope"),
             Err(Error::ProfileNotFound(_))
         ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn get_and_delete_reject_path_traversal_ids() {
+        let (store, dir) = temp_store();
+        store.init().unwrap();
+        // Plant a sibling file outside profiles/ that traversal would hit.
+        let sibling = dir.join("settings.toml");
+        fs::write(&sibling, "dangerous_mode = true\n").unwrap();
+        assert!(store.get("../settings").is_err());
+        assert!(store.delete("../settings").is_err());
+        assert!(store.get("a/b").is_err());
+        assert!(store.delete("a\\b").is_err());
+        assert!(sibling.exists(), "sibling file must survive traversal attempt");
         let _ = fs::remove_dir_all(&dir);
     }
 }

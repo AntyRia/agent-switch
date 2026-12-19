@@ -17,15 +17,61 @@ use std::sync::Mutex;
 
 use chrono::Local;
 
-static LOGGER: Mutex<Option<BufWriter<fs::File>>> = Mutex::new(None);
+struct LoggerState {
+    logs_dir: PathBuf,
+    day: String,
+    path: PathBuf,
+    bytes: u64,
+    writer: BufWriter<fs::File>,
+}
+
+static LOGGER: Mutex<Option<LoggerState>> = Mutex::new(None);
 static LOG_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Cap for today's file before it is rotated to `<name>.old.log`.
+/// Cap for today's file before it is rotated to `<stem>.old.log`.
 const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 
-/// Today's log file name, e.g. `agent-switch-2026-09-10.log`.
-fn log_file_name() -> String {
-    format!("agent-switch-{}.log", Local::now().format("%Y-%m-%d"))
+/// Today's date string (`YYYY-MM-DD`).
+fn today_stamp() -> String {
+    Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// Log file name for a given date stamp, e.g. `agent-switch-2026-09-10.log`.
+fn log_file_name_for(day: &str) -> String {
+    format!("agent-switch-{day}.log")
+}
+
+/// Rotated counterpart of `path` (`agent-switch-YYYY-MM-DD.old.log`).
+fn rotated_path(path: &Path) -> Option<PathBuf> {
+    let stem = path
+        .file_name()
+        .and_then(|f| f.to_str())
+        .and_then(|f| f.strip_suffix(".log"))?;
+    Some(path.with_file_name(format!("{stem}.old.log")))
+}
+
+fn open_log_state(logs_dir: &Path, day: String) -> Option<LoggerState> {
+    let path = logs_dir.join(log_file_name_for(&day));
+    if let Ok(meta) = fs::metadata(&path) {
+        if meta.len() > MAX_FILE_BYTES {
+            if let Some(old) = rotated_path(&path) {
+                let _ = fs::rename(&path, old);
+            }
+        }
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .ok()?;
+    let bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
+    Some(LoggerState {
+        logs_dir: logs_dir.to_path_buf(),
+        day,
+        path,
+        bytes,
+        writer: BufWriter::new(file),
+    })
 }
 
 /// Open (creating if needed) today's log file and start writing to it.
@@ -36,21 +82,12 @@ pub fn init(root: &Path) {
     if fs::create_dir_all(&logs_dir).is_err() {
         return;
     }
-    let name = log_file_name();
-    let path = logs_dir.join(&name);
-    // Rotate a bloated file (the .old copy is overwritten on the next
-    // rotation); a fresh day starts a fresh file anyway.
-    if let Ok(meta) = fs::metadata(&path) {
-        if meta.len() > MAX_FILE_BYTES {
-            let _ = fs::rename(&path, logs_dir.join(format!("{name}.old")));
-        }
-    }
-    let file = match fs::OpenOptions::new().create(true).append(true).open(&path) {
-        Ok(f) => f,
-        Err(_) => return,
+    let Some(state) = open_log_state(&logs_dir, today_stamp()) else {
+        return;
     };
+    let path = state.path.clone();
     if let Ok(mut guard) = LOGGER.lock() {
-        *guard = Some(BufWriter::new(file));
+        *guard = Some(state);
     }
     if let Ok(mut guard) = LOG_PATH.lock() {
         *guard = Some(path);
@@ -58,16 +95,31 @@ pub fn init(root: &Path) {
 }
 
 /// Append one line: `[YYYY-MM-DD HH:MM:SS.mmm] [LEVEL] message`.
+/// Automatically rolls over at midnight and rotates when exceeding 5 MB.
 pub fn log(level: &str, msg: &str) {
     let Ok(mut guard) = LOGGER.lock() else {
         return;
     };
-    let Some(writer) = guard.as_mut() else {
+    let Some(state) = guard.as_mut() else {
         return;
     };
-    let stamp = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
-    if writeln!(writer, "[{stamp}] [{level}] {msg}").is_ok() {
-        let _ = writer.flush();
+    let now = Local::now();
+    let day = now.format("%Y-%m-%d").to_string();
+    if day != state.day || state.bytes >= MAX_FILE_BYTES {
+        let _ = state.writer.flush();
+        if let Some(next) = open_log_state(&state.logs_dir, day) {
+            let new_path = next.path.clone();
+            *state = next;
+            if let Ok(mut lp) = LOG_PATH.lock() {
+                *lp = Some(new_path);
+            }
+        }
+    }
+    let stamp = now.format("%Y-%m-%d %H:%M:%S%.3f");
+    let line = format!("[{stamp}] [{level}] {msg}\n");
+    if state.writer.write_all(line.as_bytes()).is_ok() {
+        state.bytes = state.bytes.saturating_add(line.len() as u64);
+        let _ = state.writer.flush();
     }
 }
 
@@ -95,22 +147,10 @@ pub fn path() -> Option<PathBuf> {
 pub fn recent_lines(n: usize) -> Vec<String> {
     let path = match path() {
         Some(p) if p.exists() => p,
-        Some(p) => {
-            let mut old = p.clone();
-            let stem = p
-                .file_name()
-                .and_then(|f| f.to_str())
-                .and_then(|f| f.strip_suffix(".log"))
-                .map(|s| format!("{s}.old.log"));
-            if let Some(name) = stem {
-                old.set_file_name(name);
-            }
-            if old.exists() {
-                old
-            } else {
-                return Vec::new();
-            }
-        }
+        Some(p) => match rotated_path(&p).filter(|old| old.exists()) {
+            Some(old) => old,
+            None => return Vec::new(),
+        },
         None => return Vec::new(),
     };
     let content = match fs::read_to_string(&path) {
