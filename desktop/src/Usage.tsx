@@ -11,6 +11,8 @@
 // matches the app's clean light theme.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { useVisibilityInterval } from "./ui/hooks";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
   api,
@@ -455,6 +457,7 @@ interface DayPoint {
 }
 
 function TrendChart({ days }: { days: DayPoint[] }) {
+  const [hovered, setHovered] = useState<DayPoint | null>(null);
   const W = 720;
   const H = 190;
   const left = 34;
@@ -472,242 +475,84 @@ function TrendChart({ days }: { days: DayPoint[] }) {
     })
     .join(" ");
   return (
-    <svg viewBox={"0 0 " + String(W) + " " + String(H)} className="usage-trend" role="img">
-      {[0, 0.25, 0.5, 0.75, 1].map((g) => (
-        <line
-          key={g}
-          x1={left}
-          x2={W - right}
-          y1={top + (H - top - bottom) * g}
-          y2={top + (H - top - bottom) * g}
-          className="usage-grid"
-        />
-      ))}
-      {days.map((d, i) => {
-        const x = left + i * slot + (slot - bw) / 2;
-        const h = (H - top - bottom) * (d.prompt / max);
-        const cached = d.prompt > 0 ? h * (d.cacheRead / d.prompt) : 0;
-        return (
-          <g key={d.key}>
-            <rect
-              x={x}
-              y={H - bottom - h}
-              width={bw}
-              height={h}
-              rx={3}
-              className="usage-bar-uncached"
-            >
-              <title>{d.label + ": " + fmtTokens(d.prompt) + " prompt"}</title>
-            </rect>
-            <rect
-              x={x}
-              y={H - bottom - cached}
-              width={bw}
-              height={cached}
-              rx={3}
-              className="usage-bar-cached"
-            >
-              <title>{d.label + ": " + fmtTokens(d.cacheRead) + " cache read"}</title>
-            </rect>
-            {i % 2 === 0 && (
-              <text x={x + bw / 2} y={H - 8} textAnchor="middle" className="usage-axis">
-                {d.label}
-              </text>
-            )}
-          </g>
-        );
-      })}
-      <polyline points={points} className="usage-hit-line" />
-      {days.map((d, i) => {
-        const x = left + (i + 0.5) * slot;
-        const y = top + (H - top - bottom) * (1 - d.hit);
-        return <circle key={d.key} cx={x} cy={y} r={2.2} className="usage-hit-dot" />;
-      })}
-    </svg>
-  );
-}
-
-function ServerCard({
-  profiles,
-  profileId,
-  onProfileChange,
-  compact,
-  copy,
-}: {
-  profiles: ProfileView[];
-  profileId: string;
-  onProfileChange?: (id: string) => void;
-  compact?: boolean;
-  copy: Copy;
-}) {
-  const [stats, setStats] = useState<ServerCacheStats | null>(null);
-  const [loading, setLoading] = useState(false);
-
-  const profile = profiles.find((p) => p.id === profileId);
-  const isLocal =
-    !!profile && /vllm|openai-compatible|openai/.test(profile.provider_type);
-  const options = profiles.filter((p) => p.base_url);
-
-  useEffect(() => {
-    if (!profileId || !isLocal) return;
-    let cancelled = false;
-    setStats(null);
-    const run = async () => {
-      setLoading(true);
-      try {
-        const next = await api.getServerCache(profileId);
-        if (!cancelled) setStats(next);
-      } catch (e) {
-        if (!cancelled) {
-          setStats({
-            ok: false,
-            message: errorMessage(e),
-            endpoint: "",
-            hits: 0,
-            queries: 0,
-            hit_rate: 0,
-            kv_usage: 0,
-            running: 0,
-            prompt_tokens: 0,
-            generation_tokens: 0,
-            requests: 0,
-            prompt_throughput: null,
-            generation_throughput: null,
-            ttft_ms: null,
-            itl_ms: null,
-            uptime_secs: null,
-            prompt_avg_throughput: null,
-            generation_avg_throughput: null,
-          });
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    };
-    void run();
-    const id = window.setInterval(() => void run(), 12000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(id);
-    };
-  }, [profileId, isLocal]);
-
-  return (
-    <section className={"usage-card usage-server-card" + (compact ? " compact" : "")}>
-      <div className="usage-card-head">
-        <div>
-          <h3>{copy.serverTitle}</h3>
-          <p>{copy.serverSub}</p>
+    <div className="usage-trend-wrap" onMouseLeave={() => setHovered(null)}>
+      {hovered && (
+        <div className="usage-trend-tooltip">
+          <strong>{hovered.label}</strong>
+          <span>Prompt {fmtTokens(hovered.prompt)}</span>
+          <span>Cache {fmtTokens(hovered.cacheRead)}</span>
+          <strong>{fmtPercent(hovered.hit)}</strong>
         </div>
-        {onProfileChange && options.length > 0 && (
-          <select
-            className="usage-select"
-            value={profileId}
-            onChange={(e) => onProfileChange(e.target.value)}
-            aria-label={copy.serverTitle}
-          >
-            {options.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
-
-      {!profileId ? (
-        <p className="usage-empty-inline">{copy.serverNoProfile}</p>
-      ) : !isLocal ? (
-        <p className="usage-empty-inline">{copy.serverLocalOnly}</p>
-      ) : stats === null ? (
-        <div className="usage-server-loading">
-          <div className="usage-spinner" />
-          <span>{loading ? copy.loading : ""}</span>
-        </div>
-      ) : !stats.ok ? (
-        <div className="usage-server-down">
-          <span className="usage-warn-dot">!</span>
-          <div>
-            <strong>{copy.serverDown}</strong>
-            <p className="mono">{stats.endpoint || profile?.base_url}</p>
-            <p className="muted">{stats.message}</p>
-          </div>
-        </div>
-      ) : (
-        <>
-          <div className="usage-server-body">
-          <Ring
-            value={stats.hit_rate}
-            size={compact ? 96 : 122}
-            stroke={compact ? 9 : 11}
-            color={hitColor(stats.hit_rate)}
-            label={copy.colHit}
-          />
-          <div className="usage-server-stats">
-            <div>
-              <span>{copy.serverHits}</span>
-              <strong>
-                {fmtTokens(stats.hits)} <em>/</em> {fmtTokens(stats.queries)}
-              </strong>
-            </div>
-            <div>
-              <span>{copy.serverKv}</span>
-              <strong>{fmtPercent(stats.kv_usage)}</strong>
-            </div>
-            <div>
-              <span>{copy.serverRunning}</span>
-              <strong>{Math.round(stats.running)}</strong>
-            </div>
-          </div>
-        </div>
-          <div className="usage-server-throughput">
-            <div>
-              <span>
-                {copy.genThroughput} · {copy.recentWindow}
-              </span>
-              <strong>
-                {stats.generation_throughput == null
-                  ? copy.sampling
-                  : fmtRate(stats.generation_throughput) + " "}
-                {stats.generation_throughput != null && <em>tok/s</em>}
-              </strong>
-              <small>
-                {copy.avgSinceStart}{" "}
-                {stats.generation_avg_throughput == null
-                  ? "—"
-                  : fmtRate(stats.generation_avg_throughput) + " tok/s"}
-              </small>
-            </div>
-            <div>
-              <span>
-                {copy.prefillThroughput} · {copy.recentWindow}
-              </span>
-              <strong>
-                {stats.prompt_throughput == null
-                  ? copy.sampling
-                  : fmtRate(stats.prompt_throughput) + " "}
-                {stats.prompt_throughput != null && <em>tok/s</em>}
-              </strong>
-              <small>
-                {copy.avgSinceStart}{" "}
-                {stats.prompt_avg_throughput == null
-                  ? "—"
-                  : fmtRate(stats.prompt_avg_throughput) + " tok/s"}
-              </small>
-            </div>
-            <div>
-              <span>{copy.ttft}</span>
-              <strong>{fmtMs(stats.ttft_ms)}</strong>
-            </div>
-            <div>
-              <span>{copy.itl}</span>
-              <strong>{fmtMs(stats.itl_ms)}</strong>
-            </div>
-          </div>
-        </>
       )}
-      <p className="usage-server-scope-note">{copy.serverScopeNote}</p>
-    </section>
+      <svg viewBox={"0 0 " + String(W) + " " + String(H)} className="usage-trend" role="img">
+        {[0, 0.25, 0.5, 0.75, 1].map((g) => (
+          <line
+            key={g}
+            x1={left}
+            x2={W - right}
+            y1={top + (H - top - bottom) * g}
+            y2={top + (H - top - bottom) * g}
+            className="usage-grid"
+          />
+        ))}
+        {days.map((d, i) => {
+          const x = left + i * slot + (slot - bw) / 2;
+          const h = (H - top - bottom) * (d.prompt / max);
+          const cached = d.prompt > 0 ? h * (d.cacheRead / d.prompt) : 0;
+          const active = hovered?.key === d.key;
+          return (
+            <g
+              key={d.key}
+              style={{ opacity: hovered && !active ? 0.55 : 1, transition: "opacity 0.12s ease" }}
+              onMouseEnter={() => setHovered(d)}
+            >
+              <rect
+                x={left + i * slot}
+                y={top}
+                width={slot}
+                height={H - top - bottom}
+                fill="transparent"
+              />
+              <rect
+                x={x}
+                y={H - bottom - h}
+                width={bw}
+                height={h}
+                rx={3}
+                className="usage-bar-uncached"
+              />
+              <rect
+                x={x}
+                y={H - bottom - cached}
+                width={bw}
+                height={cached}
+                rx={3}
+                className="usage-bar-cached"
+              />
+              {i % 2 === 0 && (
+                <text x={x + bw / 2} y={H - 8} textAnchor="middle" className="usage-axis">
+                  {d.label}
+                </text>
+              )}
+            </g>
+          );
+        })}
+        <polyline points={points} className="usage-hit-line" />
+        {days.map((d, i) => {
+          const x = left + (i + 0.5) * slot;
+          const y = top + (H - top - bottom) * (1 - d.hit);
+          return (
+            <circle
+              key={d.key}
+              cx={x}
+              cy={y}
+              r={hovered?.key === d.key ? 4 : 2.3}
+              className="usage-hit-dot"
+            />
+          );
+        })}
+      </svg>
+    </div>
   );
 }
 
@@ -900,14 +745,12 @@ function CacheHealth({
 
 function SessionDrawer({
   row,
-  profiles,
   copy,
   lang,
   serverByProfile,
   onClose,
 }: {
   row: Row;
-  profiles: ProfileView[];
   copy: Copy;
   lang: "zh" | "en";
   serverByProfile: Record<string, ServerCacheStats>;
@@ -961,7 +804,7 @@ function SessionDrawer({
             <h2>{session.title || session.preview || usage.session_id.slice(0, 8)}</h2>
           </div>
           <button type="button" className="usage-close" onClick={onClose} aria-label="close">
-            ✕
+            <X size={15} />
           </button>
         </div>
 
@@ -1043,9 +886,25 @@ function SessionDrawer({
           </div>
         )}
 
-        <div className="usage-drawer-section">
-          <ServerCard profiles={profiles} profileId={usage.profile_id} compact copy={copy} />
-        </div>
+        {server && (
+          <div className="usage-drawer-section">
+            <h4>{copy.serverTitle}</h4>
+            <div className="usage-server-stats">
+              <div>
+                <span>{copy.colHit}</span>
+                <strong>{fmtPercent(server.hit_rate)}</strong>
+              </div>
+              <div>
+                <span>{copy.serverKv}</span>
+                <strong>{fmtPercent(server.kv_usage)}</strong>
+              </div>
+              <div>
+                <span>{copy.serverRunning}</span>
+                <strong>{Math.round(server.running)}</strong>
+              </div>
+            </div>
+          </div>
+        )}
 
         {usage.cache_read_tokens === 0 && <p className="usage-gateway-note">{copy.gatewayNote}</p>}
         <p className="usage-drawer-meta">
@@ -1072,6 +931,10 @@ export default function UsagePage({ profiles }: Props) {
   const [selected, setSelected] = useState<Row | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportNote, setExportNote] = useState<{ text: string; ok: boolean } | null>(null);
+  const [sortBy, setSortBy] = useState<"time" | "tokens" | "hit" | "turns">("time");
+  const [sortDir, setSortDir] = useState<"desc" | "asc">("desc");
+  const [tablePage, setTablePage] = useState(1);
+  const USAGE_PAGE_SIZE = 15;
   const loadSeq = useRef(0);
 
   const load = useCallback(async (showLoading = false) => {
@@ -1115,9 +978,9 @@ export default function UsagePage({ profiles }: Props) {
 
   useEffect(() => {
     void load(true);
-    const id = window.setInterval(() => void load(false), 12000);
-    return () => window.clearInterval(id);
   }, [load]);
+
+  useVisibilityInterval(() => void load(false), 12000);
 
   const rows = useMemo<Row[]>(() => {
     if (!sessions || !usage) return [];
@@ -1248,34 +1111,30 @@ export default function UsagePage({ profiles }: Props) {
   const localProfileKey = localProfileIds.join(",");
   const [serverByProfile, setServerByProfile] = useState<Record<string, ServerCacheStats>>({});
 
-  useEffect(() => {
+  const fetchServers = useCallback(async () => {
     if (!localProfileKey) return;
-    let cancelled = false;
     const ids = localProfileKey.split(",");
-    const run = async () => {
-      const entries = await Promise.all(
-        ids.map(async (id) => {
-          try {
-            return [id, await api.getServerCache(id)] as const;
-          } catch {
-            return [id, null] as const;
-          }
-        }),
-      );
-      if (cancelled) return;
-      const next: Record<string, ServerCacheStats> = {};
-      for (const [id, stats] of entries) {
-        if (stats?.ok && stats.queries > 0) next[id] = stats;
-      }
-      setServerByProfile(next);
-    };
-    void run();
-    const timer = window.setInterval(() => void run(), 12000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
+    const entries = await Promise.all(
+      ids.map(async (id) => {
+        try {
+          return [id, await api.getServerCache(id)] as const;
+        } catch {
+          return [id, null] as const;
+        }
+      }),
+    );
+    const next: Record<string, ServerCacheStats> = {};
+    for (const [id, stats] of entries) {
+      if (stats?.ok && stats.queries > 0) next[id] = stats;
+    }
+    setServerByProfile(next);
   }, [localProfileKey]);
+
+  useEffect(() => {
+    void fetchServers();
+  }, [fetchServers]);
+
+  useVisibilityInterval(() => void fetchServers(), 12000, localProfileKey !== "");
 
   useEffect(() => {
     if (!selected) return;
@@ -1283,6 +1142,44 @@ export default function UsagePage({ profiles }: Props) {
     if (next) setSelected(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows]);
+
+  const toggleSort = (col: "time" | "tokens" | "hit" | "turns") => {
+    if (sortBy === col) {
+      setSortDir((d) => (d === "desc" ? "asc" : "desc"));
+    } else {
+      setSortBy(col);
+      setSortDir("desc");
+    }
+    setTablePage(1);
+  };
+
+  const sortedRows = useMemo(() => {
+    const mult = sortDir === "desc" ? -1 : 1;
+    return [...filtered].sort((a, b) => {
+      let diff = 0;
+      if (sortBy === "tokens") {
+        diff =
+          (a.usage.total_prompt_tokens + a.usage.output_tokens) -
+          (b.usage.total_prompt_tokens + b.usage.output_tokens);
+      } else if (sortBy === "hit") {
+        diff = recentCache(a.usage).rate - recentCache(b.usage).rate;
+      } else if (sortBy === "turns") {
+        diff = a.usage.turns - b.usage.turns;
+      } else {
+        diff =
+          (a.usage.modified || a.session.modified) -
+          (b.usage.modified || b.session.modified);
+      }
+      return diff * mult;
+    });
+  }, [filtered, sortBy, sortDir]);
+
+  const totalTablePages = Math.max(1, Math.ceil(sortedRows.length / USAGE_PAGE_SIZE));
+  const clampedTablePage = Math.min(tablePage, totalTablePages);
+  const pagedRows = sortedRows.slice(
+    (clampedTablePage - 1) * USAGE_PAGE_SIZE,
+    clampedTablePage * USAGE_PAGE_SIZE,
+  );
 
   const showGatewayBanner = filtered.length > 0 && totals.cacheRead === 0;
   const trendSummary = useMemo(() => {
@@ -1527,14 +1424,22 @@ export default function UsagePage({ profiles }: Props) {
                 <tr>
                   <th>{copy.colSession}</th>
                   <th>{copy.colModel}</th>
-                  <th className="num">{copy.colTokens}</th>
-                  <th>{copy.colHit}</th>
-                  <th className="num">{copy.colTurns}</th>
-                  <th>{copy.colTime}</th>
+                  <th className="num sortable" onClick={() => toggleSort("tokens")}>
+                    {copy.colTokens} {sortBy === "tokens" ? (sortDir === "desc" ? "↓" : "↑") : ""}
+                  </th>
+                  <th className="sortable" onClick={() => toggleSort("hit")}>
+                    {copy.colHit} {sortBy === "hit" ? (sortDir === "desc" ? "↓" : "↑") : ""}
+                  </th>
+                  <th className="num sortable" onClick={() => toggleSort("turns")}>
+                    {copy.colTurns} {sortBy === "turns" ? (sortDir === "desc" ? "↓" : "↑") : ""}
+                  </th>
+                  <th className="sortable" onClick={() => toggleSort("time")}>
+                    {copy.colTime} {sortBy === "time" ? (sortDir === "desc" ? "↓" : "↑") : ""}
+                  </th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map(({ session, usage: u }) => {
+                {pagedRows.map(({ session, usage: u }) => {
                   const server = serverByProfile[u.profile_id];
                   const recent = recentCache(u);
                   const unreported = !recent.reported && server === undefined;
@@ -1544,7 +1449,7 @@ export default function UsagePage({ profiles }: Props) {
                   const tone = hitTone(hitRate);
                   return (
                     <tr
-                      key={u.session_id}
+                      key={`${u.profile_id}:${u.engine}:${u.session_id}`}
                       tabIndex={0}
                       onClick={() => setSelected({ session, usage: u })}
                       onKeyDown={(e) => {
@@ -1616,6 +1521,31 @@ export default function UsagePage({ profiles }: Props) {
                 })}
               </tbody>
             </table>
+            {totalTablePages > 1 && (
+              <div className="pager">
+                <button
+                  type="button"
+                  className="btn secondary small"
+                  disabled={clampedTablePage <= 1}
+                  onClick={() => setTablePage(clampedTablePage - 1)}
+                >
+                  <ChevronLeft size={14} />
+                  {lang === "zh" ? "上一页" : "Prev"}
+                </button>
+                <span className="muted">
+                  {clampedTablePage} / {totalTablePages}
+                </span>
+                <button
+                  type="button"
+                  className="btn secondary small"
+                  disabled={clampedTablePage >= totalTablePages}
+                  onClick={() => setTablePage(clampedTablePage + 1)}
+                >
+                  {lang === "zh" ? "下一页" : "Next"}
+                  <ChevronRight size={14} />
+                </button>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -1623,7 +1553,6 @@ export default function UsagePage({ profiles }: Props) {
       {selected && (
         <SessionDrawer
           row={selected}
-          profiles={profiles}
           copy={copy}
           lang={lang}
           serverByProfile={serverByProfile}

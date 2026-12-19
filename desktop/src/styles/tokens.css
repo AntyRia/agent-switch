@@ -1,0 +1,145 @@
+/* Agent Switch — Unified Light & Dark Design Tokens */
+
+:root,
+[data-theme="light"] {
+  --bg: #f4f6fa;
+  --bg-subtle: #edf1f7;
+  --sidebar-bg: #fafbfd;
+  --panel: #ffffff;
+  --panel-elevated: #ffffff;
+  --panel-glass: rgba(255, 255, 255, 0.84);
+  --panel-hover: #f8fafc;
+
+  --border: #e3e8f0;
+  --border-strong: #cdd5e3;
+  --border-focus: rgba(37, 99, 235, 0.45);
+
+  --text: #0f172a;
+  --text-secondary: #334155;
+  --muted: #64748b;
+  --muted-soft: #94a3b8;
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.09);
+  --accent-ring: rgba(37, 99, 235, 0.16);
+
+  --claude: #c2590c;
+  --claude-dot: #ea580c;
+  --claude-bg: rgba(234, 88, 12, 0.09);
+  --claude-border: rgba(234, 88, 12, 0.24);
+
+  --codex: #047857;
+  --codex-dot: #10b981;
+  --codex-bg: rgba(16, 185, 129, 0.1);
+  --codex-border: rgba(16, 185, 129, 0.25);
+
+  --ok: #15803d;
+  --ok-bg: rgba(22, 163, 74, 0.1);
+  --ok-border: rgba(22, 163, 74, 0.24);
+
+  --warn: #b45309;
+  --warn-text: #92400e;
+  --warn-bg: rgba(245, 158, 11, 0.11);
+  --warn-border: rgba(245, 158, 11, 0.3);
+
+  --danger: #dc2626;
+  --danger-hover: #b91c1c;
+  --danger-bg: rgba(220, 38, 38, 0.08);
+  --danger-border: rgba(220, 38, 38, 0.24);
+
+  --code-bg: #eef2f8;
+  --code-block-bg: #0f172a;
+  --code-block-text: #e2e8f0;
+  --overlay-bg: rgba(15, 23, 42, 0.42);
+
+  --chart-uncached: #93c5fd;
+  --chart-cached: #10b981;
+  --chart-create: #f59e0b;
+  --chart-output: #8b5cf6;
+  --chart-line: #2563eb;
+  --chart-grid: #e2e8f0;
+  --ring-track: #e8edf5;
+
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-md: 0 8px 24px -6px rgba(15, 23, 42, 0.1), 0 2px 6px rgba(15, 23, 42, 0.04);
+  --shadow-lg: 0 20px 48px -12px rgba(15, 23, 42, 0.22), 0 4px 14px rgba(15, 23, 42, 0.08);
+
+  --radius-sm: 6px;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --font-sans: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --sidebar-w: 226px;
+}
+
+[data-theme="dark"] {
+  --bg: #0b0e14;
+  --bg-subtle: #141923;
+  --sidebar-bg: #0e121a;
+  --panel: #131822;
+  --panel-elevated: #181f2c;
+  --panel-glass: rgba(19, 24, 34, 0.86);
+  --panel-hover: #1b2332;
+
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-focus: rgba(96, 165, 250, 0.55);
+
+  --text: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --muted: #8b98ae;
+  --muted-soft: #64748b;
+
+  --accent: #3b82f6;
+  --accent-hover: #60a5fa;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --accent-ring: rgba(59, 130, 246, 0.28);
+
+  --claude: #fb923c;
+  --claude-dot: #f97316;
+  --claude-bg: rgba(249, 115, 22, 0.14);
+  --claude-border: rgba(249, 115, 22, 0.3);
+
+  --codex: #34d399;
+  --codex-dot: #10b981;
+  --codex-bg: rgba(16, 185, 129, 0.14);
+  --codex-border: rgba(16, 185, 129, 0.3);
+
+  --ok: #4ade80;
+  --ok-bg: rgba(74, 222, 128, 0.12);
+  --ok-border: rgba(74, 222, 128, 0.28);
+
+  --warn: #fbbf24;
+  --warn-text: #fde68a;
+  --warn-bg: rgba(245, 158, 11, 0.14);
+  --warn-border: rgba(245, 158, 11, 0.32);
+
+  --danger: #f87171;
+  --danger-hover: #ef4444;
+  --danger-bg: rgba(239, 68, 68, 0.14);
+  --danger-border: rgba(239, 68, 68, 0.32);
+
+  --code-bg: rgba(255, 255, 255, 0.06);
+  --code-block-bg: #080a0f;
+  --code-block-text: #dbe4f0;
+  --overlay-bg: rgba(2, 6, 14, 0.68);
+
+  --chart-uncached: #60a5fa;
+  --chart-cached: #34d399;
+  --chart-create: #fbbf24;
+  --chart-output: #a78bfa;
+  --chart-line: #60a5fa;
+  --chart-grid: rgba(255, 255, 255, 0.07);
+  --ring-track: rgba(255, 255, 255, 0.08);
+
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 12px 28px -8px rgba(0, 0, 0, 0.55);
+  --shadow-lg: 0 24px 60px -12px rgba(0, 0, 0, 0.72);
+}

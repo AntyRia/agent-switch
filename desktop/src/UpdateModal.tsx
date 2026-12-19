@@ -1,11 +1,8 @@
 // Built-in update dialog: confirm → download progress bar → restart.
-// The backend (start_update) downloads, verifies and prepares the
-// platform install while emitting "update-progress" events; on success
-// the app exits and the detached platform installer swaps the app and
-// relaunches it (profiles / sessions / settings are never touched).
 
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import { Download, RotateCcw, Sparkles } from "lucide-react";
 import {
   api,
   errorMessage,
@@ -16,13 +13,12 @@ import { useI18n } from "./i18n";
 
 type Phase =
   | { name: "confirm" }
-  | { name: "running"; pct: number | null } // null = past download (verify/spawn)
+  | { name: "running"; pct: number | null }
   | { name: "done" }
   | { name: "error"; message: string };
 
 interface UpdateModalProps {
   info: UpdateInfo;
-  /** Dismissed via "Later" (the parent remembers this version). */
   onClose: () => void;
 }
 
@@ -43,18 +39,12 @@ export default function UpdateModal({ info, onClose }: UpdateModalProps) {
       .then((u) => {
         unlisten = u;
       })
-      .catch(() => {
-        // Outside the Tauri shell: no progress events; the promise result
-        // still drives the state text.
-      });
+      .catch(() => {});
     return () => {
       unlisten?.();
     };
   }, []);
 
-  // The backend returned: the platform installer owns the process now.
-  // Brief "restarting" state, then exit — the installer relaunches the
-  // new version.
   useEffect(() => {
     if (phase.name !== "done") return;
     const timer = window.setTimeout(() => {
@@ -62,6 +52,20 @@ export default function UpdateModal({ info, onClose }: UpdateModalProps) {
     }, 400);
     return () => window.clearTimeout(timer);
   }, [phase]);
+
+  const busy = phase.name === "running" || phase.name === "done";
+
+  useEffect(() => {
+    if (busy) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [busy, onClose]);
 
   async function start() {
     setPhase({ name: "running", pct: 0 });
@@ -73,16 +77,32 @@ export default function UpdateModal({ info, onClose }: UpdateModalProps) {
     }
   }
 
-  const busy = phase.name === "running" || phase.name === "done";
-
   return (
-    <div className="modal-overlay" role="dialog" aria-modal="true">
-      <div className="modal update-modal">
-        <h3>{t("updateModalTitle")}</h3>
-
-        {phase.name === "confirm" && (
-          <p className="hint">{t("updateModalBody", { latest: info.latest ?? "" })}</p>
-        )}
+    <div
+      className="modal-overlay"
+      role="dialog"
+      aria-modal="true"
+      onClick={() => {
+        if (!busy) onClose();
+      }}
+    >
+      <div className="modal update-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="confirm-head">
+          <div className="confirm-icon primary">
+            <Sparkles size={19} />
+          </div>
+          <div className="confirm-copy">
+            <h3>{t("updateModalTitle")}</h3>
+            {phase.name === "confirm" && (
+              <p className="confirm-message">
+                {t("updateModalBody", { latest: info.latest ?? "" })}
+              </p>
+            )}
+            {phase.name === "done" && (
+              <p className="confirm-message">{t("updateRestart")}</p>
+            )}
+          </div>
+        </div>
 
         {phase.name === "running" && (
           <>
@@ -103,16 +123,17 @@ export default function UpdateModal({ info, onClose }: UpdateModalProps) {
           </>
         )}
 
-        {phase.name === "done" && <p className="hint">{t("updateRestart")}</p>}
-
         {phase.name === "error" && (
           <>
-            <p className="error-text">{t("updateFail", { err: phase.message })}</p>
+            <p className="error-text" style={{ marginTop: 12 }}>
+              {t("updateFail", { err: phase.message })}
+            </p>
             <div className="modal-actions">
               <button type="button" className="btn secondary" onClick={onClose}>
                 {t("updateLater")}
               </button>
               <button type="button" className="btn primary" onClick={() => void start()}>
+                <RotateCcw size={14} />
                 {t("updateRetry")}
               </button>
             </div>
@@ -135,6 +156,7 @@ export default function UpdateModal({ info, onClose }: UpdateModalProps) {
               onClick={() => void start()}
               disabled={busy}
             >
+              <Download size={14} />
               {t("updateNow")}
             </button>
           </div>

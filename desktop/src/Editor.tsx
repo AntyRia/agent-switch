@@ -317,6 +317,24 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
     setEffortOptions([]);
   }, [form.model]);
 
+  // Keyboard shortcuts: Ctrl/Cmd+S saves, Escape returns to profile list.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        if (!saving && !loading) void runSave();
+      } else if (e.key === "Escape" && !saving) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT") {
+          e.preventDefault();
+          onBack();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   function set<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((f) => ({ ...f, [key]: value }));
   }

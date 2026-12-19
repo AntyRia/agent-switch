@@ -1,11 +1,20 @@
-// Sessions pool — resumable conversations found in the per-profile
-// isolated runtimes. Each row carries chips (which CLI, which channel),
-// a title (custom when set, otherwise the first user message), the
-// original workspace, a relative last-active time, and actions:
-// pin / set title / delete / one-click Resume.
-// The pool is search-by-title, pinned-first, and paginated client-side.
+// Sessions pool — visibility-aware live refresh, optimistic pin/rename/delete,
+// engine/status filters, Lucide icons, and non-blocking confirm dialogs.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Link2,
+  Pencil,
+  Pin,
+  Play,
+  RefreshCw,
+  Search,
+  Terminal,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   api,
   errorMessage,
@@ -14,13 +23,13 @@ import {
   type Status,
 } from "./api";
 import { useI18n, type TKey } from "./i18n";
+import { useConfirm } from "./ui/ConfirmDialog";
+import { useToast } from "./ui/Toast";
+import { useVisibilityInterval } from "./ui/hooks";
 
-/** Rows per page of the pool. */
 const PAGE_SIZE = 10;
+type SessionFilter = "all" | "pinned" | "running" | "claude" | "codex";
 
-/** "relay" → localized chip label; "vllm" (and the legacy
- *  "openai"/"openai-compatible" values served before a restart) map to the
- *  OpenAI-compatible label. Unknown values pass through raw. */
 function providerLabel(
   v: string,
   t: (key: TKey, vars?: Record<string, string | number>) => string,
@@ -33,7 +42,6 @@ function providerLabel(
   return v || "—";
 }
 
-/** unix seconds → "just now" / "N min ago" / …, dates for anything older. */
 function relativeTime(
   modified: number,
   t: (key: TKey, vars?: Record<string, string | number>) => string,
@@ -56,35 +64,27 @@ interface ActionResult {
 }
 
 interface SessionsPageProps {
-  /** CLI availability from get_status; a session whose engine's CLI is
-   *  missing cannot be resumed. */
   status: Status | null;
 }
 
 export default function SessionsPage({ status }: SessionsPageProps) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const confirm = useConfirm();
+  const showToast = useToast();
+
   const [sessions, setSessions] = useState<Session[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [result, setResult] = useState<ActionResult | null>(null);
-  // Search box: matches the row's title (custom title, or the preview
-  // when no custom title is set) and the session id.
   const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<SessionFilter>("all");
   const [page, setPage] = useState(1);
-  // Inline title editing for one row at a time.
   const [editingId, setEditingId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
-  // Bulk "clear unpinned" action: busy flag + its result banner.
   const [clearing, setClearing] = useState(false);
-  const [clearMsg, setClearMsg] = useState<{ ok: boolean; text: string } | null>(
-    null,
-  );
-  // Per-row proxy mode for the NEXT resume (absent = direct connection).
   const [proxyMode, setProxyMode] = useState<Record<string, boolean>>({});
-  // Global proxy setting (drives whether the "proxy" mode is selectable).
-  const [proxySettings, setProxySettings] = useState<SettingsData | null>(
-    null,
-  );
+  const [proxySettings, setProxySettings] = useState<SettingsData | null>(null);
 
   useEffect(() => {
     api
@@ -98,38 +98,33 @@ export default function SessionsPage({ status }: SessionsPageProps) {
     proxySettings.proxy_host.trim() !== "" &&
     proxySettings.proxy_port > 0;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (manual = false) => {
+    if (manual) setRefreshing(true);
     try {
       setSessions(await api.listSessions());
       setError(null);
     } catch (e) {
       setError(errorMessage(e));
+    } finally {
+      if (manual) setRefreshing(false);
     }
   }, []);
 
-  // Live refresh: poll while the page is open so conversations started in
-  // a launched terminal show up without a manual refresh.
   useEffect(() => {
-    void load();
-    const timer = window.setInterval(() => void load(), 4000);
-    return () => window.clearInterval(timer);
+    void load(false);
   }, [load]);
 
-  /** True when the session's engine CLI is not installed. */
+  // Pause 4 s polling when the window is hidden/minimized; auto-refresh on return.
+  useVisibilityInterval(() => void load(false), 4000);
+
   function cliMissing(engine: string): boolean {
-    if (!status) return false; // status still loading: let the backend decide
+    if (!status) return false;
     return engine === "claude" ? !status.claude_found : !status.codex_found;
   }
 
   async function resume(s: Session) {
-    // A session that is still running in a terminal must be closed first —
-    // the backend enforces this too (belt and suspenders).
     if (s.open && s.activity !== "background") {
-      setResult({
-        sessionId: s.session_id,
-        ok: false,
-        text: t("sessionAlreadyOpen"),
-      });
+      setResult({ sessionId: s.session_id, ok: false, text: t("sessionAlreadyOpen") });
       return;
     }
     if (cliMissing(s.engine)) {
@@ -145,42 +140,45 @@ export default function SessionsPage({ status }: SessionsPageProps) {
     setBusy(s.session_id);
     setResult(null);
     try {
-      // The row's proxy mode overrides the global proxy setting for this
-      // resume; absent (default) = direct connection.
       const launch = await api.resumeSession(
         s.session_id,
         proxyMode[s.session_id] === true,
       );
-      setResult({
-        sessionId: s.session_id,
-        ok: !launch.warning,
-        text: launch.warning ?? t(s.activity === "background" ? "sessionAttached" : "sessionResumed"),
-      });
-      await load();
+      const msg =
+        launch.warning ??
+        t(s.activity === "background" ? "sessionAttached" : "sessionResumed");
+      setResult({ sessionId: s.session_id, ok: !launch.warning, text: msg });
+      showToast(msg, launch.warning ? "warn" : "success");
+      await load(false);
     } catch (e) {
-      setResult({
-        sessionId: s.session_id,
-        ok: false,
-        text: t("sessionResumeFail", { err: errorMessage(e) }),
-      });
+      const msg = t("sessionResumeFail", { err: errorMessage(e) });
+      setResult({ sessionId: s.session_id, ok: false, text: msg });
+      showToast(msg, "error");
     } finally {
       setBusy(null);
     }
   }
 
   async function togglePin(s: Session) {
-    setBusy(s.session_id);
+    const nextPinned = !s.pinned;
+    // Optimistic update for instant 0ms response
+    const prev = sessions;
+    setSessions((list) =>
+      list
+        ? list.map((row) =>
+            row.session_id === s.session_id ? { ...row, pinned: nextPinned } : row,
+          )
+        : list,
+    );
     try {
-      await api.setSessionPinned(s.session_id, !s.pinned);
-      await load();
+      await api.setSessionPinned(s.session_id, nextPinned);
     } catch (e) {
+      setSessions(prev);
       setResult({
         sessionId: s.session_id,
         ok: false,
         text: t("pinFail", { err: errorMessage(e) }),
       });
-    } finally {
-      setBusy(null);
     }
   }
 
@@ -192,21 +190,19 @@ export default function SessionsPage({ status }: SessionsPageProps) {
   async function saveTitle(s: Session) {
     setBusy(s.session_id);
     const nextTitle = titleDraft.trim() || null;
+    const prev = sessions;
+    setSessions((list) =>
+      list
+        ? list.map((row) =>
+            row.session_id === s.session_id ? { ...row, title: nextTitle } : row,
+          )
+        : list,
+    );
+    setEditingId(null);
     try {
       await api.setSessionTitle(s.session_id, titleDraft);
-      // Hot rename: the title lives in sessions-meta.json, not the
-      // transcript, so the running CLI keeps writing untouched. Reflect it
-      // immediately even before the next pool poll.
-      setSessions((prev) =>
-        prev
-          ? prev.map((row) =>
-              row.session_id === s.session_id ? { ...row, title: nextTitle } : row,
-            )
-          : prev,
-      );
-      setEditingId(null);
-      await load();
     } catch (e) {
+      setSessions(prev);
       setResult({
         sessionId: s.session_id,
         ok: false,
@@ -218,14 +214,25 @@ export default function SessionsPage({ status }: SessionsPageProps) {
   }
 
   async function remove(s: Session) {
-    if (!window.confirm(t("confirmDeleteSession", { id: s.session_id }))) return;
+    const ok = await confirm({
+      title: lang === "zh" ? "删除会话" : "Delete Session",
+      message: t("confirmDeleteSession", { id: s.title || s.session_id }),
+      confirmLabel: t("deleteBtn"),
+      cancelLabel: t("cancel"),
+      tone: "danger",
+    });
+    if (!ok) return;
     setBusy(s.session_id);
+    const prev = sessions;
+    setSessions((list) =>
+      list ? list.filter((row) => row.session_id !== s.session_id) : list,
+    );
+    setEditingId(null);
     try {
       await api.deleteSession(s.session_id);
-      // The row disappears on reload — that is the success feedback.
-      setEditingId(null);
-      await load();
+      showToast(lang === "zh" ? "会话已删除" : "Session deleted", "success");
     } catch (e) {
+      setSessions(prev);
       setResult({
         sessionId: s.session_id,
         ok: false,
@@ -236,46 +243,71 @@ export default function SessionsPage({ status }: SessionsPageProps) {
     }
   }
 
-  /** One-click cleanup: delete every session that is neither pinned nor
-   *  open. The count shown in the confirmation is the pool-wide number of
-   *  deletable rows (not the filtered view). */
   async function clearUnpinned() {
     const deletable = (sessions ?? []).filter((s) => !s.pinned && !s.open).length;
     if (deletable === 0) {
-      setClearMsg({ ok: false, text: t("clearUnpinnedNone") });
+      showToast(t("clearUnpinnedNone"), "info");
       return;
     }
-    if (!window.confirm(t("confirmClearUnpinned", { n: deletable }))) return;
+    const ok = await confirm({
+      title: t("clearUnpinnedBtn"),
+      message: t("confirmClearUnpinned", { n: deletable }),
+      confirmLabel: t("clearUnpinnedBtn"),
+      cancelLabel: t("cancel"),
+      tone: "danger",
+    });
+    if (!ok) return;
     setClearing(true);
-    setClearMsg(null);
     try {
       const n = await api.clearUnpinnedSessions();
-      setClearMsg({
-        ok: true,
-        text: n > 0 ? t("clearUnpinnedDone", { n }) : t("clearUnpinnedNone"),
-      });
-      await load();
+      showToast(
+        n > 0 ? t("clearUnpinnedDone", { n }) : t("clearUnpinnedNone"),
+        "success",
+      );
+      await load(false);
     } catch (e) {
-      setClearMsg({
-        ok: false,
-        text: t("clearUnpinnedFail", { err: errorMessage(e) }),
-      });
+      showToast(t("clearUnpinnedFail", { err: errorMessage(e) }), "error");
     } finally {
       setClearing(false);
     }
   }
 
-  const q = search.trim().toLowerCase();
   const all = sessions ?? [];
-  const filtered = all.filter((s) => {
-    if (!q) return true;
-    const label = (s.title ?? s.preview).toLowerCase();
-    return label.includes(q) || s.session_id.toLowerCase().includes(q);
-  });
-  // Pinned rows float to the top; within each group, newest first.
-  const sorted = [...filtered].sort(
-    (a, b) => Number(b.pinned) - Number(a.pinned) || b.modified - a.modified,
-  );
+  const counts = useMemo(() => {
+    let pinned = 0;
+    let running = 0;
+    let claude = 0;
+    let codex = 0;
+    for (const s of all) {
+      if (s.pinned) pinned++;
+      if (s.open) running++;
+      if (s.engine === "claude") claude++;
+      else codex++;
+    }
+    return { all: all.length, pinned, running, claude, codex };
+  }, [all]);
+
+  const sorted = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const filtered = all.filter((s) => {
+      if (filter === "pinned" && !s.pinned) return false;
+      if (filter === "running" && !s.open) return false;
+      if (filter === "claude" && s.engine !== "claude") return false;
+      if (filter === "codex" && s.engine !== "codex") return false;
+      if (!q) return true;
+      const label = (s.title ?? s.preview).toLowerCase();
+      return (
+        label.includes(q) ||
+        s.session_id.toLowerCase().includes(q) ||
+        s.profile_name.toLowerCase().includes(q) ||
+        (s.cwd?.toLowerCase().includes(q) ?? false)
+      );
+    });
+    return [...filtered].sort(
+      (a, b) => Number(b.pinned) - Number(a.pinned) || b.modified - a.modified,
+    );
+  }, [all, filter, search]);
+
   const pages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
   const clampedPage = Math.min(page, pages);
   const visible = sorted.slice(
@@ -285,55 +317,147 @@ export default function SessionsPage({ status }: SessionsPageProps) {
 
   return (
     <div className="list-page">
-      <div className="list-head">
-        <h2>{t("sessionsTitle")}</h2>
-        <div className="list-tools">
-          <input
-            type="search"
-            className="search-input"
-            placeholder={t("sessionSearchPh")}
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(1);
-            }}
-          />
-          <button type="button" className="btn secondary" onClick={() => void load()}>
+      <div className="page-header">
+        <div className="page-header-copy">
+          <h2>{t("sessionsTitle")}</h2>
+          <p>
+            {lang === "zh"
+              ? `共 ${counts.all} 个历史会话${counts.running > 0 ? ` · ${counts.running} 个运行中` : ""}`
+              : `${counts.all} sessions${counts.running > 0 ? ` · ${counts.running} active` : ""}`}
+          </p>
+        </div>
+        <div className="page-toolbar">
+          <button
+            type="button"
+            className="btn secondary small"
+            onClick={() => void load(true)}
+            disabled={refreshing}
+          >
+            <RefreshCw size={14} className={refreshing ? "ed-spin" : ""} />
             {t("sessionRefresh")}
           </button>
           <button
             type="button"
-            className="btn danger"
+            className="btn danger small"
             disabled={clearing || sessions === null || sessions.length === 0}
             onClick={() => void clearUnpinned()}
           >
+            <Trash2 size={14} />
             {clearing ? t("clearingUnpinned") : t("clearUnpinnedBtn")}
           </button>
         </div>
       </div>
 
-      {error && <p className="error-text">{error}</p>}
-
-      {clearMsg && (
-        <p className={clearMsg.ok ? "ok-text" : "error-text"}>{clearMsg.text}</p>
+      {all.length > 0 && (
+        <div className="sub-toolbar">
+          <div className="filter-pills" role="group">
+            <button
+              type="button"
+              className={filter === "all" ? "active" : ""}
+              onClick={() => {
+                setFilter("all");
+                setPage(1);
+              }}
+            >
+              {lang === "zh" ? `全部 (${counts.all})` : `All (${counts.all})`}
+            </button>
+            <button
+              type="button"
+              className={filter === "pinned" ? "active" : ""}
+              onClick={() => {
+                setFilter("pinned");
+                setPage(1);
+              }}
+            >
+              {lang === "zh" ? `置顶 (${counts.pinned})` : `Pinned (${counts.pinned})`}
+            </button>
+            <button
+              type="button"
+              className={filter === "running" ? "active" : ""}
+              onClick={() => {
+                setFilter("running");
+                setPage(1);
+              }}
+            >
+              {lang === "zh" ? `运行中 (${counts.running})` : `Active (${counts.running})`}
+            </button>
+            <button
+              type="button"
+              className={filter === "claude" ? "active" : ""}
+              onClick={() => {
+                setFilter("claude");
+                setPage(1);
+              }}
+            >
+              Claude ({counts.claude})
+            </button>
+            <button
+              type="button"
+              className={filter === "codex" ? "active" : ""}
+              onClick={() => {
+                setFilter("codex");
+                setPage(1);
+              }}
+            >
+              Codex ({counts.codex})
+            </button>
+          </div>
+          <div className="search-box">
+            <span className="search-box-icon" aria-hidden="true">
+              <Search size={14} />
+            </span>
+            <input
+              type="search"
+              placeholder={t("sessionSearchPh")}
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+            />
+            {search && (
+              <button
+                type="button"
+                className="search-box-clear"
+                aria-label="Clear"
+                onClick={() => {
+                  setSearch("");
+                  setPage(1);
+                }}
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+        </div>
       )}
 
-      {sessions !== null && q && (
-        <p className="hint">
-          {t("sessionsFiltered", { a: filtered.length, b: all.length })}
-        </p>
+      {error && <p className="error-text">{error}</p>}
+
+      {sessions === null && (
+        <div className="usage-skeleton">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="usage-skeleton-row" style={{ height: 76 }} />
+          ))}
+        </div>
       )}
 
       {sessions !== null && all.length === 0 && !error && (
         <div className="empty-state">
-          <p>{t("sessionsEmpty")}</p>
+          <div className="empty-state-icon">
+            <Terminal size={22} />
+          </div>
+          <strong>{t("sessionsEmpty")}</strong>
           <p className="hint">{t("sessionsEmptyHint")}</p>
         </div>
       )}
 
       {sessions !== null && all.length > 0 && visible.length === 0 && (
         <div className="empty-state">
-          <p>{t("noSearchResults", { q: search.trim() })}</p>
+          <div className="empty-state-icon">
+            <Search size={20} />
+          </div>
+          <p>{t("noSearchResults", { q: search.trim() || filter })}</p>
         </div>
       )}
 
@@ -393,49 +517,49 @@ export default function SessionsPage({ status }: SessionsPageProps) {
                 <p className="session-title-note">{t("sessionRenameOpenHint")}</p>
               )}
               {s.cwd && (
-                <p className="session-cwd mono">
+                <p className="session-cwd mono" title={s.cwd}>
                   <span className="muted">{t("sessionCwd")} </span>
                   {s.cwd}
                 </p>
               )}
             </div>
+
             <div className="session-side">
-              <span className="muted">{relativeTime(s.modified, t)}</span>
-              <div className="session-actions">
-                <button
-                  type="button"
-                  className={`icon-btn${s.pinned ? " active" : ""}`}
-                  title={s.pinned ? t("sessionUnpin") : t("sessionPin")}
-                  disabled={busy === s.session_id}
-                  onClick={() => void togglePin(s)}
-                >
-                  📌
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title={s.open ? t("sessionRenameOpenHint") : t("sessionRename")}
-                  onClick={() => startRename(s)}
-                >
-                  ✎
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn danger"
-                  title={t("sessionDelete")}
-                  disabled={busy === s.session_id || s.open}
-                  onClick={() => void remove(s)}
-                >
-                  🗑
-                </button>
+              <div className="session-side-top">
+                <span className="session-time">{relativeTime(s.modified, t)}</span>
+                <div className="session-actions">
+                  <button
+                    type="button"
+                    className={`icon-btn${s.pinned ? " active" : ""}`}
+                    title={s.pinned ? t("sessionUnpin") : t("sessionPin")}
+                    disabled={busy === s.session_id}
+                    onClick={() => void togglePin(s)}
+                  >
+                    <Pin size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title={s.open ? t("sessionRenameOpenHint") : t("sessionRename")}
+                    onClick={() => startRename(s)}
+                  >
+                    <Pencil size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn danger"
+                    title={t("sessionDelete")}
+                    disabled={busy === s.session_id || s.open}
+                    onClick={() => void remove(s)}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
               </div>
+
               {s.resumable ? (
                 <div className="session-launch-row">
-                  <div
-                    className="proxy-seg"
-                    role="group"
-                    title={t("sessionProxyTip")}
-                  >
+                  <div className="proxy-seg" role="group" title={t("sessionProxyTip")}>
                     <button
                       type="button"
                       className={proxyMode[s.session_id] === true ? "" : "on"}
@@ -450,9 +574,7 @@ export default function SessionsPage({ status }: SessionsPageProps) {
                       type="button"
                       className={proxyMode[s.session_id] === true ? "on" : ""}
                       disabled={busy === s.session_id || !proxyConfigured}
-                      title={
-                        !proxyConfigured ? t("sessionProxyNeedConfig") : undefined
-                      }
+                      title={!proxyConfigured ? t("sessionProxyNeedConfig") : undefined}
                       onClick={() =>
                         setProxyMode((m) => ({ ...m, [s.session_id]: true }))
                       }
@@ -464,7 +586,9 @@ export default function SessionsPage({ status }: SessionsPageProps) {
                     type="button"
                     className="btn primary small"
                     disabled={
-                      busy === s.session_id || (s.open && s.activity !== "background") || cliMissing(s.engine)
+                      busy === s.session_id ||
+                      (s.open && s.activity !== "background") ||
+                      cliMissing(s.engine)
                     }
                     title={
                       cliMissing(s.engine)
@@ -475,6 +599,7 @@ export default function SessionsPage({ status }: SessionsPageProps) {
                     }
                     onClick={() => void resume(s)}
                   >
+                    {s.activity === "background" ? <Link2 size={13} /> : <Play size={13} />}
                     {busy === s.session_id
                       ? t("resuming")
                       : s.activity === "background"
@@ -492,8 +617,11 @@ export default function SessionsPage({ status }: SessionsPageProps) {
                 <span className="muted">{t("sessionNoProfile")}</span>
               )}
             </div>
+
             {result && result.sessionId === s.session_id && (
-              <p className={result.ok ? "ok-text" : "error-text"}>{result.text}</p>
+              <p className={`session-result ${result.ok ? "ok-text" : "error-text"}`}>
+                {result.text}
+              </p>
             )}
           </div>
         ))}
@@ -507,11 +635,10 @@ export default function SessionsPage({ status }: SessionsPageProps) {
             disabled={clampedPage <= 1}
             onClick={() => setPage(clampedPage - 1)}
           >
+            <ChevronLeft size={14} />
             {t("prevPage")}
           </button>
-          <span className="muted">
-            {t("pageOf", { a: clampedPage, b: pages })}
-          </span>
+          <span className="muted">{t("pageOf", { a: clampedPage, b: pages })}</span>
           <button
             type="button"
             className="btn secondary small"
@@ -519,6 +646,7 @@ export default function SessionsPage({ status }: SessionsPageProps) {
             onClick={() => setPage(clampedPage + 1)}
           >
             {t("nextPage")}
+            <ChevronRight size={14} />
           </button>
         </div>
       )}

@@ -391,8 +391,8 @@ export const api = {
     invoke("launch_profile", { id, workspace, useProxy }),
   // Official-account login: opens a terminal in the profile's isolated
   // home running `codex login` / `claude` (login screen).
-  loginProfile: (id: string): Promise<LaunchResult> =>
-    invoke("login_profile", { id }),
+  loginProfile: (id: string, useProxy?: boolean): Promise<LaunchResult> =>
+    invoke("login_profile", { id, useProxy }),
   listSessions: (): Promise<Session[]> => invoke("list_sessions"),
   listSessionUsage: (): Promise<SessionUsage[]> => invoke("list_session_usage"),
   getServerCache: (profile_id: string): Promise<ServerCacheStats> =>

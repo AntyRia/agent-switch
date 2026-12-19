@@ -1,12 +1,23 @@
-// Settings page: the global launch settings (settings.toml, shared with
-// the CLI) — dangerous mode, proxy, terminal, session pool location —
-// plus a read-only tail of the app log. Each item saves itself (保存修改):
-// text fields show a flat display state until clicked (the edit state
-// carries the accent border + glow), and every item carries a status chip
-// so the user can see at a glance whether it is active and healthy.
+// Settings page: global launch settings (settings.toml, shared with CLI) —
+// dangerous mode toggle switch, proxy host/port, terminal picker, session pool
+// migration (with ConfirmDialog), and searchable live log tail viewer.
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import {
+  Check,
+  Copy,
+  FileText,
+  FolderOpen,
+  FolderSync,
+  Globe,
+  RefreshCw,
+  Save,
+  Search,
+  ShieldAlert,
+  Terminal,
+  X,
+} from "lucide-react";
 import {
   api,
   errorMessage,
@@ -18,8 +29,10 @@ import {
   type TerminalInfo,
 } from "./api";
 import { useI18n } from "./i18n";
+import { useConfirm } from "./ui/ConfirmDialog";
+import { useToast } from "./ui/Toast";
+import { useCopyFeedback } from "./ui/hooks";
 
-/** How many log lines the viewer shows (backend default is the same). */
 const LOG_LINES = 200;
 
 type ChipTone = "ok" | "warn" | "err" | "muted";
@@ -34,83 +47,6 @@ function StatusChip({ tone, text }: { tone: ChipTone; text: string }) {
   return <span className={`status-chip ${tone}`}>{text}</span>;
 }
 
-/** A text field with a clear non-edit (flat, dashed) and edit (accent
- *  border + glow, autofocused) state. Enter commits, Esc cancels. The
- *  value lives in the parent (the item's working copy). */
-function EditableField(props: {
-  label: string;
-  value: string;
-  placeholder: string;
-  mono?: boolean;
-  hint?: string;
-  status?: { tone: ChipTone; text: string };
-  /** A trailing action (e.g. the browse button) in both states. */
-  trailing?: ReactNode;
-  onValue: (v: string) => void;
-  onEnter: () => void;
-  onEsc: () => void;
-}) {
-  const { t } = useI18n();
-  const [editing, setEditing] = useState(false);
-  const start = () => setEditing(true);
-  const cancel = () => {
-    props.onEsc();
-    setEditing(false);
-  };
-  return (
-    <div className="field">
-      <span className="field-label-row">
-        <span>{props.label}</span>
-        {props.status && (
-          <StatusChip tone={props.status.tone} text={props.status.text} />
-        )}
-      </span>
-      {editing ? (
-        <div className="key-row">
-          <input
-            autoFocus
-            type="text"
-            className={`editing${props.mono ? " mono" : ""}`}
-            value={props.value}
-            placeholder={props.placeholder}
-            onChange={(e) => props.onValue(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") props.onEnter();
-              else if (e.key === "Escape") cancel();
-            }}
-          />
-          {props.trailing}
-          <button
-            type="button"
-            className="btn secondary small"
-            onClick={cancel}
-          >
-            {t("cancel")}
-          </button>
-        </div>
-      ) : (
-        <div
-          className="field-display"
-          role="button"
-          tabIndex={0}
-          onClick={start}
-          onKeyDown={(e) => e.key === "Enter" && start()}
-        >
-          <span className={props.mono ? "mono field-display-value" : "field-display-value"}>
-            {props.value === "" ? <em>{props.placeholder}</em> : props.value}
-          </span>
-          {props.trailing}
-          <span className="edit-icon" title={t("editHint")}>
-            ✎
-          </span>
-        </div>
-      )}
-      {props.hint && <p className="hint">{props.hint}</p>}
-    </div>
-  );
-}
-
-/** The per-item 保存修改 button + its success flash / error line. */
 function ItemActions(props: {
   label: string;
   busyLabel?: string;
@@ -128,6 +64,7 @@ function ItemActions(props: {
           onClick={props.onSave}
           disabled={props.state.busy || props.disabled}
         >
+          {props.state.ok ? <Check size={13} /> : <Save size={13} />}
           {props.state.busy
             ? (props.busyLabel ?? t("saving"))
             : props.state.ok
@@ -135,19 +72,19 @@ function ItemActions(props: {
               : props.label}
         </button>
       </div>
-      {props.state.error && (
-        <p className="error-text">{props.state.error}</p>
-      )}
+      {props.state.error && <p className="error-text">{props.state.error}</p>}
     </>
   );
 }
 
 export default function SettingsPage() {
   const { t, lang } = useI18n();
+  const confirm = useConfirm();
+  const showToast = useToast();
+  const { copiedKey, copy } = useCopyFeedback();
+
   const [data, setData] = useState<SettingsData | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  // Working copies — an item is applied only by ITS OWN save button; the
-  // other items' values come from the last-saved `data`.
   const [dangerous, setDangerous] = useState(false);
   const [proxyHost, setProxyHost] = useState("");
   const [proxyPort, setProxyPort] = useState("");
@@ -166,12 +103,13 @@ export default function SettingsPage() {
   });
   const [logs, setLogs] = useState<LogsResult | null>(null);
   const [logError, setLogError] = useState<string | null>(null);
+  const [logQuery, setLogQuery] = useState("");
 
   const patchItem = useCallback(
     (key: ItemKey, patch: Partial<ItemState>) => {
       setItems((s) => ({ ...s, [key]: { ...s[key], ...patch } }));
     },
-    []
+    [],
   );
 
   const loadLogs = useCallback(async () => {
@@ -187,7 +125,7 @@ export default function SettingsPage() {
     try {
       setPoolStatus(await api.getPoolStatus());
     } catch {
-      // Non-fatal: the chips simply stay as they were.
+      // non-fatal
     }
   }, []);
 
@@ -225,7 +163,6 @@ export default function SettingsPage() {
     };
   }, [loadLogs]);
 
-  /** A full draft from the last-saved values + this item's working copy. */
   const fullDraft = useCallback(
     (patch: Partial<SettingsDraft>): SettingsDraft => ({
       dangerous_mode: data?.dangerous_mode ?? false,
@@ -235,11 +172,9 @@ export default function SettingsPage() {
       pool_dir: data?.pool_dir ?? "",
       ...patch,
     }),
-    [data]
+    [data],
   );
 
-  // Native file picker for the terminal executable. Outside Tauri (e.g.
-  // a plain browser tab) the promise rejects — manual entry still works.
   async function pickTerminal() {
     try {
       const picked = await open({
@@ -250,14 +185,14 @@ export default function SettingsPage() {
       if (typeof picked === "string" && picked !== "") {
         setTerminalPath(picked);
         setTerminalMode("custom");
+        setTerminalPathOk(true);
         patchItem("terminal", { ok: false, error: null });
       }
     } catch {
-      // Dialog unavailable: the user can type the path instead.
+      // Dialog unavailable
     }
   }
 
-  // Native folder picker for the pool location.
   async function pickPoolDir() {
     try {
       const picked = await open({
@@ -270,17 +205,20 @@ export default function SettingsPage() {
         patchItem("pool", { ok: false, error: null });
       }
     } catch {
-      // Dialog unavailable: the user can type the path instead.
+      // Dialog unavailable
     }
   }
 
-  async function saveDangerous() {
+  async function saveDangerous(nextVal?: boolean) {
+    const val = nextVal ?? dangerous;
     patchItem("dangerous", { busy: true, ok: false, error: null });
     try {
-      await api.saveSettings(fullDraft({ dangerous_mode: dangerous }));
-      setData((d) => d && { ...d, dangerous_mode: dangerous });
+      await api.saveSettings(fullDraft({ dangerous_mode: val }));
+      setData((d) => d && { ...d, dangerous_mode: val });
       patchItem("dangerous", { busy: false, ok: true });
+      showToast(t("savedFlash"), "success");
     } catch (e) {
+      setDangerous(data?.dangerous_mode ?? false);
       patchItem("dangerous", {
         busy: false,
         error: t("settingsSaveFail", { err: errorMessage(e) }),
@@ -292,8 +230,7 @@ export default function SettingsPage() {
     const host = proxyHost.trim();
     let port = 0;
     if (host !== "") {
-      // A proxy without a usable port would be silently inert — refuse it.
-      if (!/^\d+$/.test(proxyPort.trim()) || Number(proxyPort.trim()) > 65535) {
+      if (!/^\d+$/.test(proxyPort.trim()) || Number(proxyPort.trim()) <= 0 || Number(proxyPort.trim()) > 65535) {
         patchItem("proxy", { ok: false, error: t("proxyPortInvalid") });
         return;
       }
@@ -306,6 +243,7 @@ export default function SettingsPage() {
       setProxyHost(host);
       setProxyPort(port !== 0 ? String(port) : "");
       patchItem("proxy", { busy: false, ok: true });
+      showToast(t("savedFlash"), "success");
     } catch (e) {
       patchItem("proxy", {
         busy: false,
@@ -317,7 +255,6 @@ export default function SettingsPage() {
   async function saveTerminal() {
     const path = terminalMode === "custom" ? terminalPath.trim() : "";
     if (terminalMode === "custom" && path !== "") {
-      // A missing pinned path would surprise the next launch — refuse it.
       const ok = await api.pathExists(path);
       setTerminalPathOk(ok);
       if (!ok) {
@@ -331,6 +268,7 @@ export default function SettingsPage() {
       setData((d) => d && { ...d, terminal: path });
       setTerminalPath(path);
       patchItem("terminal", { busy: false, ok: true });
+      showToast(t("savedFlash"), "success");
     } catch (e) {
       patchItem("terminal", {
         busy: false,
@@ -339,8 +277,6 @@ export default function SettingsPage() {
     }
   }
 
-  /** Save the new pool location and migrate: the backend persists the
-   *  path, stops the open agent-switch sessions, then moves the homes. */
   async function savePool() {
     const p = poolPath.trim();
     const current = data?.pool_dir ?? "";
@@ -349,37 +285,41 @@ export default function SettingsPage() {
       return;
     }
     const defaultDir = poolStatus?.default_dir ?? "";
-    const target = p === "" || (defaultDir !== "" && p.toLowerCase() === defaultDir.toLowerCase())
-      ? defaultDir
-      : p;
+    const target =
+      p === "" || (defaultDir !== "" && p.toLowerCase() === defaultDir.toLowerCase())
+        ? defaultDir
+        : p;
     if (target === "") {
       patchItem("pool", { ok: false, error: t("poolMigrateFail", { err: "—" }) });
       return;
     }
     const openSessions = poolStatus?.open_sessions ?? [];
+    const listed = openSessions
+      .slice(0, 5)
+      .map((s) => `${s.session_id.slice(0, 8)} (${s.activity})`)
+      .join(", ");
+    const more =
+      openSessions.length > 5
+        ? lang === "zh"
+          ? ` … 还有 ${openSessions.length - 5} 个`
+          : ` … and ${openSessions.length - 5} more`
+        : "";
+    const ok = await confirm({
+      title: t("poolTitle"),
+      message: t("poolMigrateConfirm", {
+        path: target,
+        n: openSessions.length,
+        list: openSessions.length > 0 ? listed + more : "—",
+      }),
+      confirmLabel: t("poolSave"),
+      cancelLabel: t("cancel"),
+      tone: openSessions.length > 0 ? "danger" : "primary",
+    });
+    if (!ok) return;
+
     patchItem("pool", { busy: true, ok: false, error: null });
     setPoolReport(null);
     try {
-      const listed = openSessions
-        .slice(0, 5)
-        .map((s) => `${s.session_id.slice(0, 8)} (${s.activity})`)
-        .join(", ");
-      const more =
-        openSessions.length > 5
-          ? (lang === "zh" ? ` … 还有 ${openSessions.length - 5} 个` : ` … and ${openSessions.length - 5} more`)
-          : "";
-      if (
-        !window.confirm(
-          t("poolMigrateConfirm", {
-            path: target,
-            n: openSessions.length,
-            list: openSessions.length > 0 ? listed + more : "—",
-          })
-        )
-      ) {
-        patchItem("pool", { busy: false });
-        return;
-      }
       const result = await api.migratePoolTo(target);
       setPoolReport(result);
       const s = await api.getSettings();
@@ -393,6 +333,7 @@ export default function SettingsPage() {
         });
       } else {
         patchItem("pool", { busy: false, ok: true });
+        showToast(t("poolMigrated", { n: result.moved.length }), "success");
       }
     } catch (e) {
       patchItem("pool", {
@@ -401,6 +342,13 @@ export default function SettingsPage() {
       });
     }
   }
+
+  const filteredLogLines = useMemo(() => {
+    const lines = logs?.lines ?? [];
+    const q = logQuery.trim().toLowerCase();
+    if (!q) return lines;
+    return lines.filter((l) => l.toLowerCase().includes(q));
+  }, [logs, logQuery]);
 
   if (loadError) {
     return (
@@ -435,79 +383,106 @@ export default function SettingsPage() {
     : { tone: "muted", text: "…" };
 
   return (
-    <div className="list-page settings-page">
-      <div className="list-head">
-        <h2>{t("settingsTitle")}</h2>
+    <div className="settings-grid">
+      <div className="page-header" style={{ marginBottom: 4 }}>
+        <div className="page-header-copy">
+          <h2>{t("settingsTitle")}</h2>
+          {data && (
+            <p className="mono" style={{ fontSize: 11.5 }}>
+              {data.path}
+            </p>
+          )}
+        </div>
       </div>
 
+      {/* Run & Network */}
       <section className="panel settings-section">
-        <h3>{t("settingsRunTitle")}</h3>
-
-        {/* Dangerous mode — its own save. */}
-        <div className="settings-item">
-          <label className="check-row settings-check-label">
-            <input
-              type="checkbox"
-              checked={dangerous}
-              onChange={(e) => {
-                setDangerous(e.target.checked);
-                patchItem("dangerous", { ok: false, error: null });
-              }}
-            />
-            <span>{t("fDangerous")}</span>
-            {data && (
-              <StatusChip
-                tone={data.dangerous_mode ? "ok" : "muted"}
-                text={data.dangerous_mode ? t("statusOn") : t("statusOff")}
-              />
-            )}
-          </label>
-          <p className="hint">{t("dangerousHint")}</p>
-          <ItemActions
-            label={t("saveChanges")}
-            state={items.dangerous}
-            disabled={data === null}
-            onSave={() => void saveDangerous()}
-          />
+        <div className="settings-section-head">
+          <span className="settings-section-icon">
+            <ShieldAlert size={15} />
+          </span>
+          <h3>{t("settingsRunTitle")}</h3>
         </div>
 
-        {/* Proxy host + port — one shared save. */}
         <div className="settings-item">
-          <EditableField
-            label={t("fProxyHost")}
-            value={proxyHost}
-            placeholder={t("proxyHostPh")}
-            status={
-              data
-                ? data.proxy_host !== ""
-                  ? { tone: "ok", text: t("proxyStatusOn", { host: data.proxy_host, port: data.proxy_port }) }
-                  : { tone: "muted", text: t("proxyStatusOff") }
-                : undefined
-            }
-            onValue={(v) => {
-              setProxyHost(v);
-              patchItem("proxy", { ok: false, error: null });
-            }}
-            onEnter={() => void saveProxy()}
-            onEsc={() => {
-              setProxyHost(data?.proxy_host ?? "");
-              setProxyPort(data && data.proxy_port !== 0 ? String(data.proxy_port) : "");
-            }}
-          />
-          <EditableField
-            label={t("fProxyPort")}
-            value={proxyPort}
-            placeholder={t("proxyPh")}
-            onValue={(v) => {
-              setProxyPort(v);
-              patchItem("proxy", { ok: false, error: null });
-            }}
-            onEnter={() => void saveProxy()}
-            onEsc={() =>
-              setProxyPort(data && data.proxy_port !== 0 ? String(data.proxy_port) : "")
-            }
-          />
-          <p className="hint">{t("proxyHint")}</p>
+          <div className="settings-switch-row">
+            <div className="settings-switch-copy">
+              <div className="settings-switch-title">
+                <span>{t("fDangerous")}</span>
+                {data && (
+                  <StatusChip
+                    tone={data.dangerous_mode ? "ok" : "muted"}
+                    text={data.dangerous_mode ? t("statusOn") : t("statusOff")}
+                  />
+                )}
+              </div>
+              <p className="hint" style={{ margin: 0 }}>{t("dangerousHint")}</p>
+            </div>
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={dangerous}
+                disabled={data === null || items.dangerous.busy}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setDangerous(next);
+                  void saveDangerous(next);
+                }}
+              />
+              <span className="switch-track" />
+            </label>
+          </div>
+          {items.dangerous.error && (
+            <p className="error-text">{items.dangerous.error}</p>
+          )}
+        </div>
+
+        <div className="settings-item">
+          <div className="field-label-row">
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+              <Globe size={14} className="muted" />
+              {t("fProxyHost")}
+            </span>
+            {data && (
+              <StatusChip
+                tone={data.proxy_host !== "" ? "ok" : "muted"}
+                text={
+                  data.proxy_host !== ""
+                    ? t("proxyStatusOn", { host: data.proxy_host, port: data.proxy_port })
+                    : t("proxyStatusOff")
+                }
+              />
+            )}
+          </div>
+          <div className="settings-two-col">
+            <input
+              type="text"
+              className="mono"
+              value={proxyHost}
+              placeholder={t("proxyHostPh")}
+              onChange={(e) => {
+                setProxyHost(e.target.value);
+                patchItem("proxy", { ok: false, error: null });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void saveProxy();
+              }}
+            />
+            <input
+              type="text"
+              className="mono"
+              value={proxyPort}
+              placeholder={t("proxyPh")}
+              onChange={(e) => {
+                setProxyPort(e.target.value);
+                patchItem("proxy", { ok: false, error: null });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void saveProxy();
+              }}
+            />
+          </div>
+          <p className="hint" style={{ margin: 0 }}>{t("proxyHint")}</p>
           <ItemActions
             label={t("saveChanges")}
             state={items.proxy}
@@ -517,8 +492,18 @@ export default function SettingsPage() {
         </div>
       </section>
 
+      {/* Terminal */}
       <section className="panel settings-section">
-        <h3>{t("settingsTerminalTitle")}</h3>
+        <div className="settings-section-head">
+          <span className="settings-section-icon">
+            <Terminal size={15} />
+          </span>
+          <h3>{t("settingsTerminalTitle")}</h3>
+          <div style={{ marginLeft: "auto" }}>
+            <StatusChip tone={terminalStatus.tone} text={terminalStatus.text} />
+          </div>
+        </div>
+
         <div className="radio-row">
           <label>
             <input
@@ -545,50 +530,42 @@ export default function SettingsPage() {
             <span>{t("terminalCustom")}</span>
           </label>
         </div>
+
         {terminalMode === "auto" ? (
-          terminals.length > 0 ? (
-            <p className="hint">
-              {t("terminalAutoHint", {
-                list: terminals
-                  .map((x) => x.label)
-                  .join(lang === "zh" ? "、" : ", "),
-              })}
-            </p>
-          ) : (
-            <p className="hint">{t("noTerminals")}</p>
-          )
+          <p className="hint" style={{ margin: 0 }}>
+            {terminals.length > 0
+              ? t("terminalAutoHint", {
+                  list: terminals.map((x) => x.label).join(lang === "zh" ? "、" : ", "),
+                })
+              : t("noTerminals")}
+          </p>
         ) : (
-          <EditableField
-            label={t("terminalCustom")}
-            value={terminalPath}
-            placeholder={t("terminalPh")}
-            mono
-            status={terminalStatus}
-            hint={t("terminalHint")}
-            trailing={
-              <button
-                type="button"
-                className="btn secondary small"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void pickTerminal();
-                }}
-              >
-                {t("pickTerminal")}
-              </button>
-            }
-            onValue={(v) => {
-              setTerminalPath(v);
-              patchItem("terminal", { ok: false, error: null });
-            }}
-            onEnter={() => void saveTerminal()}
-            onEsc={() => {
-              setTerminalPath(data?.terminal ?? "");
-              setTerminalMode((data?.terminal ?? "") !== "" ? "custom" : "auto");
-            }}
-          />
+          <div className="key-row">
+            <input
+              type="text"
+              className="mono"
+              value={terminalPath}
+              placeholder={t("terminalPh")}
+              onChange={(e) => {
+                setTerminalPath(e.target.value);
+                setTerminalPathOk(true);
+                patchItem("terminal", { ok: false, error: null });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void saveTerminal();
+              }}
+            />
+            <button
+              type="button"
+              className="btn secondary small"
+              onClick={() => void pickTerminal()}
+            >
+              <FolderOpen size={14} />
+              {t("pickTerminal")}
+            </button>
+          </div>
         )}
-        {terminalMode === "auto" && <p className="hint">{t("terminalHint")}</p>}
+        <p className="hint" style={{ margin: 0 }}>{t("terminalHint")}</p>
         <ItemActions
           label={t("saveChanges")}
           state={items.terminal}
@@ -597,12 +574,22 @@ export default function SettingsPage() {
         />
       </section>
 
+      {/* Session Pool */}
       <section className="panel settings-section">
-        <h3>{t("poolTitle")}</h3>
+        <div className="settings-section-head">
+          <span className="settings-section-icon">
+            <FolderSync size={15} />
+          </span>
+          <h3>{t("poolTitle")}</h3>
+          <div style={{ marginLeft: "auto" }}>
+            <StatusChip tone={poolStatusChip.tone} text={poolStatusChip.text} />
+          </div>
+        </div>
+
         {poolStatus && (
           <div className="pool-current">
             <span className="pool-current-label">{t("poolCurrentLabel")}</span>
-            <code className="mono break-all pool-path">{poolStatus.current_dir}</code>
+            <code className="mono break-all">{poolStatus.current_dir}</code>
             <StatusChip
               tone="muted"
               text={t("poolContents", { homes: poolStatus.entries, sessions: poolStatus.sessions })}
@@ -615,33 +602,32 @@ export default function SettingsPage() {
             )}
           </div>
         )}
+
         <div className="settings-item">
-          <EditableField
-            label={t("poolPathLabel")}
-            value={poolPath}
-            placeholder={poolStatus?.default_dir ?? t("poolStatusDefault")}
-            mono
-            status={poolStatusChip}
-            hint={t("poolHint")}
-            trailing={
-              <button
-                type="button"
-                className="btn secondary small"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void pickPoolDir();
-                }}
-              >
-                {t("pickDir")}
-              </button>
-            }
-            onValue={(v) => {
-              setPoolPath(v);
-              patchItem("pool", { ok: false, error: null });
-            }}
-            onEnter={() => void savePool()}
-            onEsc={() => setPoolPath(data?.pool_dir ?? "")}
-          />
+          <div className="key-row">
+            <input
+              type="text"
+              className="mono"
+              value={poolPath}
+              placeholder={poolStatus?.default_dir ?? t("poolStatusDefault")}
+              onChange={(e) => {
+                setPoolPath(e.target.value);
+                patchItem("pool", { ok: false, error: null });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void savePool();
+              }}
+            />
+            <button
+              type="button"
+              className="btn secondary small"
+              onClick={() => void pickPoolDir()}
+            >
+              <FolderOpen size={14} />
+              {t("pickDir")}
+            </button>
+          </div>
+          <p className="hint" style={{ margin: 0 }}>{t("poolHint")}</p>
           {poolReport && (
             <div className={`migrate-report${poolReport.failures.length > 0 ? " err" : ""}`}>
               <div>✓ {t("poolMigrated", { n: poolReport.moved.length })}</div>
@@ -667,42 +653,72 @@ export default function SettingsPage() {
         </div>
       </section>
 
+      {/* Logs */}
       <section className="panel settings-section">
         <div className="settings-log-head">
-          <h3>{t("settingsLogTitle")}</h3>
-          <button
-            type="button"
-            className="btn secondary small"
-            onClick={() => void loadLogs()}
-          >
-            {t("logRefresh")}
-          </button>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 9 }}>
+            <span className="settings-section-icon">
+              <FileText size={15} />
+            </span>
+            <h3>{t("settingsLogTitle")}</h3>
+          </div>
+          <div className="settings-log-tools">
+            <div className="search-box" style={{ minWidth: 180 }}>
+              <span className="search-box-icon" aria-hidden="true">
+                <Search size={13} />
+              </span>
+              <input
+                type="search"
+                placeholder={lang === "zh" ? "过滤日志…" : "Filter logs…"}
+                value={logQuery}
+                onChange={(e) => setLogQuery(e.target.value)}
+              />
+              {logQuery && (
+                <button
+                  type="button"
+                  className="search-box-clear"
+                  onClick={() => setLogQuery("")}
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+            {logs && logs.lines.length > 0 && (
+              <button
+                type="button"
+                className="btn secondary small"
+                onClick={() => void copy("logs", filteredLogLines.join("\n"))}
+              >
+                {copiedKey === "logs" ? <Check size={13} /> : <Copy size={13} />}
+                {copiedKey === "logs" ? "OK" : lang === "zh" ? "复制" : "Copy"}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn secondary small"
+              onClick={() => void loadLogs()}
+            >
+              <RefreshCw size={13} />
+              {t("logRefresh")}
+            </button>
+          </div>
         </div>
         {logError && (
-          <p className="error-text">
-            {t("settingsLogLoadFail", { err: logError })}
-          </p>
+          <p className="error-text">{t("settingsLogLoadFail", { err: logError })}</p>
         )}
         {logs && (
           <>
-            <p className="hint">
-              {t("logPathLabel")}:{" "}
-              <code className="mono break-all">{logs.path ?? "—"}</code>
+            <p className="hint" style={{ margin: 0 }}>
+              {t("logPathLabel")}: <code className="mono break-all">{logs.path ?? "—"}</code>
             </p>
             <pre className="log-box">
-              {logs.lines.length > 0
-                ? logs.lines.join("\n")
+              {filteredLogLines.length > 0
+                ? filteredLogLines.join("\n")
                 : t("logEmpty")}
             </pre>
           </>
         )}
       </section>
-
-      {data && (
-        <p className="hint">
-          {t("logPathLabel")}: <code className="mono break-all">{data.path}</code>
-        </p>
-      )}
     </div>
   );
 }

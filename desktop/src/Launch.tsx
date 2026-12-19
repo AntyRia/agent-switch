@@ -1,9 +1,8 @@
-// Launch modal: a lightweight dialog over the profile list. The profile
-// is fixed (whichever card's Launch button was clicked); the user only
-// picks the workspace folder (native picker) and confirms.
+// Launch modal: workspace selector with Recent Workspaces memory + proxy toggle.
 
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { Clock, FolderOpen, Play, RefreshCw, Settings, X } from "lucide-react";
 import {
   api,
   errorMessage,
@@ -12,19 +11,21 @@ import {
   type SettingsData,
 } from "./api";
 import { useI18n } from "./i18n";
+import { useRecentWorkspaces } from "./ui/hooks";
 
 interface LaunchModalProps {
-  /** The profile whose card's Launch button was clicked. */
   profile: ProfileView;
-  /** Whether the profile's CLI binary is installed (from get_status). */
   cliFound: boolean;
-  /** Re-runs the CLI checks (unlocks the button after an install). */
   onRecheck: () => void;
-  /** Called once the terminal launch was prepared (the modal closes). */
   onLaunched: (r: LaunchResult) => void;
-  /** Close the modal and open the Settings page (proxy not configured). */
   onGoSettings: () => void;
   onClose: () => void;
+}
+
+function shortFolderLabel(path: string): string {
+  const parts = path.replace(/\\/g, "/").replace(/\/+$/, "").split("/");
+  if (parts.length <= 2) return path;
+  return `…/${parts.slice(-2).join("/")}`;
 }
 
 export default function LaunchModal({
@@ -35,18 +36,15 @@ export default function LaunchModal({
   onGoSettings,
   onClose,
 }: LaunchModalProps) {
-  const { t } = useI18n();
-  const [workspace, setWorkspace] = useState("");
-  // Proxy choice for THIS launch: false (default) = direct connection,
-  // true = the proxy configured in Settings (a configured proxy is
-  // required — the launch button is held until one exists).
+  const { t, lang } = useI18n();
+  const { recents, remember } = useRecentWorkspaces();
+  const [workspace, setWorkspace] = useState(recents[0] ?? "");
   const [useProxy, setUseProxy] = useState(false);
   const [settings, setSettings] = useState<SettingsData | null>(null);
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isClaude = profile.cli === "claude";
 
-  // The proxy hint/requirement needs the global proxy setting.
   useEffect(() => {
     api
       .getSettings()
@@ -54,11 +52,20 @@ export default function LaunchModal({
       .catch(() => setSettings(null));
   }, []);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !launching) {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [launching, onClose]);
+
   const proxyConfigured =
     !!settings && settings.proxy_host.trim() !== "" && settings.proxy_port > 0;
 
-  // Native folder picker (Tauri dialog plugin) — the workspace field is
-  // filled by selection, not typed by hand.
   async function pickDir() {
     try {
       const dir = await open({
@@ -78,6 +85,7 @@ export default function LaunchModal({
     setError(null);
     try {
       const ws = workspace.trim();
+      if (ws) remember(ws);
       const r = await api.launchProfile(
         profile.id,
         ws === "" ? null : ws,
@@ -91,12 +99,29 @@ export default function LaunchModal({
   }
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" role="dialog" aria-modal="true" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <h3>{isClaude ? t("launchTitleClaude") : t("launchTitleCodex")}</h3>
-        <p className="hint launch-profile-line">
-          {profile.name} <span className="mono muted">({profile.id})</span>
-        </p>
+        <div className="modal-head">
+          <div>
+            <h3>{isClaude ? t("launchTitleClaude") : t("launchTitleCodex")}</h3>
+            <p className="launch-profile-line" style={{ marginTop: 6, marginBottom: 0 }}>
+              <span className={`cli-chip ${isClaude ? "claude" : "codex"}`}>
+                {isClaude ? "Claude" : "Codex"}
+              </span>
+              <strong>{profile.name}</strong>
+              <span className="mono muted">{profile.model}</span>
+            </p>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={t("cancel")}
+            onClick={onClose}
+            disabled={launching}
+          >
+            <X size={15} />
+          </button>
+        </div>
 
         <label className="field">
           <span>{t("fWorkspace")}</span>
@@ -104,19 +129,23 @@ export default function LaunchModal({
             <input
               type="text"
               value={workspace}
-              readOnly
+              onChange={(e) => setWorkspace(e.target.value)}
               placeholder={t("wsPh")}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void runLaunch();
+              }}
             />
             <button
               type="button"
               className="btn secondary small"
               onClick={() => void pickDir()}
             >
+              <FolderOpen size={14} />
               {t("pickDir")}
             </button>
           </div>
           {workspace !== "" && (
-            <span className="hint">
+            <span className="hint" style={{ margin: 0 }}>
               <button
                 type="button"
                 className="btn link"
@@ -126,15 +155,32 @@ export default function LaunchModal({
               </button>
             </span>
           )}
+          {recents.length > 0 && (
+            <div className="recent-ws">
+              <span className="recent-ws-label">
+                <Clock size={11} />
+                {lang === "zh" ? "最近工作区" : "Recent workspaces"}
+              </span>
+              <div className="recent-ws-chips">
+                {recents.map((dir) => (
+                  <button
+                    key={dir}
+                    type="button"
+                    className={`ws-chip${workspace === dir ? " active" : ""}`}
+                    title={dir}
+                    onClick={() => setWorkspace(dir)}
+                  >
+                    <span>{shortFolderLabel(dir)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </label>
 
         <div className="field">
           <span>{t("fConnMode")}</span>
-          <div
-            className="proxy-seg"
-            role="group"
-            title={t("connModeTip")}
-          >
+          <div className="proxy-seg" role="group" title={t("connModeTip")}>
             <button
               type="button"
               className={useProxy ? "" : "on"}
@@ -150,27 +196,30 @@ export default function LaunchModal({
               {t("connProxy")}
             </button>
           </div>
-          {useProxy
-            ? proxyConfigured ? (
-                <span className="proxy-mode-hint mono">
-                  {t("proxyVia", {
-                    host: settings!.proxy_host.trim(),
-                    port: settings!.proxy_port,
-                  })}
-                </span>
-              ) : (
-                <div className="proxy-warn">
-                  <span>{t("proxyNotConfigured")}</span>
-                  <button
-                    type="button"
-                    className="btn secondary small"
-                    onClick={onGoSettings}
-                  >
-                    {t("goSettings")}
-                  </button>
-                </div>
-              )
-            : <span className="proxy-mode-hint">{t("connDirectHint")}</span>}
+          {useProxy ? (
+            proxyConfigured ? (
+              <span className="proxy-mode-hint mono">
+                {t("proxyVia", {
+                  host: settings!.proxy_host.trim(),
+                  port: settings!.proxy_port,
+                })}
+              </span>
+            ) : (
+              <div className="proxy-warn">
+                <span>{t("proxyNotConfigured")}</span>
+                <button
+                  type="button"
+                  className="btn secondary small"
+                  onClick={onGoSettings}
+                >
+                  <Settings size={13} />
+                  {t("goSettings")}
+                </button>
+              </div>
+            )
+          ) : (
+            <span className="proxy-mode-hint">{t("connDirectHint")}</span>
+          )}
         </div>
 
         {!cliFound && (
@@ -188,6 +237,7 @@ export default function LaunchModal({
               className="btn secondary small"
               onClick={onRecheck}
             >
+              <RefreshCw size={13} />
               {t("aboutRecheck")}
             </button>
           </div>
@@ -217,6 +267,7 @@ export default function LaunchModal({
             onClick={() => void runLaunch()}
             disabled={launching || !cliFound || (useProxy && !proxyConfigured)}
           >
+            <Play size={14} />
             {launching
               ? t("launching")
               : isClaude
