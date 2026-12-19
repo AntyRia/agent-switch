@@ -1357,7 +1357,14 @@ mod tests {
                 .spawn()
                 .unwrap()
         } else {
-            std::process::Command::new("/bin/sleep")
+            // Place a symlink under the home's daemon directory so the Unix
+            // process-identity guard passes (mirroring the Windows branch).
+            let bin = image_dir.join("current").join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            let sleep_bin = bin.join("sleep");
+            #[cfg(unix)]
+            std::os::unix::fs::symlink("/bin/sleep", &sleep_bin).unwrap();
+            std::process::Command::new(&sleep_bin)
                 .arg("60")
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
