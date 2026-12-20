@@ -349,7 +349,7 @@ body {
   max-width: 1120px;
   margin: 0 auto;
   padding: 26px 30px 44px;
-  animation: view-enter 0.18s var(--ease) both;
+  animation: view-enter 0.18s var(--ease);
 }
 
 .content.content-wide {
@@ -897,7 +897,9 @@ input[readonly] {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  width: 100vw;
+  height: 100vh;
+  z-index: 1000;
   background: var(--overlay-bg);
   backdrop-filter: blur(5px);
   display: flex;
@@ -1007,7 +1009,7 @@ input[readonly] {
   position: fixed;
   right: 22px;
   bottom: 22px;
-  z-index: 200;
+  z-index: 1100;
   display: flex;
   flex-direction: column;
   gap: 8px;

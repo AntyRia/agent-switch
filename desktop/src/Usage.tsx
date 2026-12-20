@@ -11,6 +11,7 @@
 // matches the app's clean light theme.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { useVisibilityInterval } from "./ui/hooks";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -793,11 +794,11 @@ function SessionDrawer({
     };
   }, [onClose]);
 
-  return (
-    <div className="usage-drawer-overlay" onClick={onClose}>
+  return createPortal(
+    <div className="usage-drawer-overlay" role="dialog" aria-modal="true" onClick={onClose}>
       <aside className="usage-drawer" onClick={(e) => e.stopPropagation()}>
         <div className="usage-drawer-head">
-          <div>
+          <div className="usage-drawer-title">
             <p className="usage-eyebrow">
               {session.profile_name} · {session.engine === "claude" ? "Claude" : "Codex"}
             </p>
@@ -809,7 +810,7 @@ function SessionDrawer({
         </div>
 
         <div className="usage-drawer-hero">
-          <Ring value={ringValue} size={128} color={ringColor} label={ringLabel} />
+          <Ring value={ringValue} size={108} stroke={10} color={ringColor} label={ringLabel} />
           <div className="usage-drawer-kpis">
             <div>
               <span>{copy.statPrompt}</span>
@@ -841,50 +842,54 @@ function SessionDrawer({
           </span>
         </p>
 
-        <h3 className="usage-drawer-section">{copy.drawerComposition}</h3>
-        <div className="usage-composition" aria-hidden>
-          {segments.map((s) => (
-            <div
-              key={s.key}
-              className={"usage-comp-seg " + s.cls}
-              style={{ width: String(all > 0 ? (s.value / all) * 100 : 0) + "%" }}
-              title={s.label + ": " + fmtTokens(s.value)}
-            />
-          ))}
-        </div>
-        <div className="usage-legend">
-          {segments.map((s) => (
-            <span key={s.key}>
-              <i className={s.cls} />
-              {s.label} <strong>{fmtTokens(s.value)}</strong>
-            </span>
-          ))}
+        <div className="usage-drawer-section">
+          <h4>{copy.drawerComposition}</h4>
+          <div className="usage-composition" aria-hidden>
+            {segments.map((s) => (
+              <div
+                key={s.key}
+                className={"usage-comp-seg " + s.cls}
+                style={{ width: String(all > 0 ? (s.value / all) * 100 : 0) + "%" }}
+                title={s.label + ": " + fmtTokens(s.value)}
+              />
+            ))}
+          </div>
+          <div className="usage-legend">
+            {segments.map((s) => (
+              <span key={s.key}>
+                <i className={s.cls} />
+                {s.label} <strong>{fmtTokens(s.value)}</strong>
+              </span>
+            ))}
+          </div>
         </div>
 
-        <h3 className="usage-drawer-section">{copy.drawerTurns}</h3>
-        {turns.length === 0 ? (
-          <p className="muted">{copy.drawerNoTurns}</p>
-        ) : (
-          <div className="usage-turn-chart">
-            {turns.map((x, i) => {
-              const p = x.input_tokens + x.cache_creation_tokens + x.cache_read_tokens;
-              const h = Math.max(4, (p / maxTurn) * 100);
-              const cached = p > 0 ? x.cache_read_tokens / p : 0;
-              const when = x.timestamp ? new Date(x.timestamp * 1000).toLocaleString() : "—";
-              return (
-                <div
-                  key={x.timestamp + "-" + i}
-                  className="usage-turn-col"
-                  title={when + " · " + fmtTokens(p) + " prompt · " + fmtPercent(cached) + " cache"}
-                >
-                  <div className="usage-turn-bar" style={{ height: String(h) + "%" }}>
-                    <div className="usage-turn-cache" style={{ height: String(cached * 100) + "%" }} />
+        <div className="usage-drawer-section">
+          <h4>{copy.drawerTurns}</h4>
+          {turns.length === 0 ? (
+            <p className="muted">{copy.drawerNoTurns}</p>
+          ) : (
+            <div className="usage-turn-chart">
+              {turns.map((x, i) => {
+                const p = x.input_tokens + x.cache_creation_tokens + x.cache_read_tokens;
+                const h = Math.max(4, (p / maxTurn) * 100);
+                const cached = p > 0 ? x.cache_read_tokens / p : 0;
+                const when = x.timestamp ? new Date(x.timestamp * 1000).toLocaleString() : "—";
+                return (
+                  <div
+                    key={x.timestamp + "-" + i}
+                    className="usage-turn-col"
+                    title={when + " · " + fmtTokens(p) + " prompt · " + fmtPercent(cached) + " cache"}
+                  >
+                    <div className="usage-turn-bar" style={{ height: String(h) + "%" }}>
+                      <div className="usage-turn-cache" style={{ height: String(cached * 100) + "%" }} />
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+                );
+              })}
+            </div>
+          )}
+        </div>
 
         {server && (
           <div className="usage-drawer-section">
@@ -912,7 +917,8 @@ function SessionDrawer({
           {timeAgo(usage.modified || session.modified, lang)}
         </p>
       </aside>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

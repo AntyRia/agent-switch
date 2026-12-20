@@ -1,6 +1,7 @@
 // Launch modal: workspace selector with Recent Workspaces memory + proxy toggle.
 
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Clock, FolderOpen, Play, RefreshCw, Settings, X } from "lucide-react";
 import {
@@ -98,7 +99,7 @@ export default function LaunchModal({
     }
   }
 
-  return (
+  return createPortal(
     <div className="modal-overlay" role="dialog" aria-modal="true" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
@@ -276,6 +277,7 @@ export default function LaunchModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

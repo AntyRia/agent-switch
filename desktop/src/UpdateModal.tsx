@@ -1,6 +1,7 @@
 // Built-in update dialog: confirm → download progress bar → restart.
 
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import { Download, RotateCcw, Sparkles } from "lucide-react";
 import {
@@ -77,7 +78,7 @@ export default function UpdateModal({ info, onClose }: UpdateModalProps) {
     }
   }
 
-  return (
+  return createPortal(
     <div
       className="modal-overlay"
       role="dialog"
@@ -162,6 +163,7 @@ export default function UpdateModal({ info, onClose }: UpdateModalProps) {
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

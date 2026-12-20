@@ -33,10 +33,10 @@ const EN = {
   aboutDataDir: "Provider & session data live in",
   // List view
   profilesTitle: "Providers",
-  addBtn: "+ Add",
+  addBtn: "Add",
   listError: "Failed to load providers: {err}",
   emptyState: "No providers yet.",
-  emptyHint: 'Run agent-switch add from the CLI, or click + Add.',
+  emptyHint: 'Run agent-switch add from the CLI, or click Add.',
   cardModel: "model",
   cardBaseUrl: "base_url",
   cardProvider: "provider",
@@ -57,9 +57,9 @@ const EN = {
   typeRelay: "relay",
   typeOpenaiComp: "OpenAI Compatible (self-hosted)",
   typeOfficial: "Official (vendor direct)",
-  typeRelayOpt: "Relay (relay)",
-  typeOpenaiCompOpt: "OpenAI Compatible (vLLM / SGLang / …)",
-  typeOfficialOpt: "Official (OpenAI / Anthropic vendor direct)",
+  typeRelayOpt: "Relay",
+  typeOpenaiCompOpt: "Self-hosted (vLLM / SGLang / Ollama)",
+  typeOfficialOpt: "Official (OpenAI / Anthropic)",
   typeOpenaiCompHint:
     "Works with any OpenAI-protocol endpoint: vLLM, SGLang, llama.cpp, Ollama, or other self-hosted inference.",
   typeOfficialHint:
@@ -160,12 +160,12 @@ const EN = {
   edManualValue: "manual value",
   edCliSource: "from installed Codex CLI",
   effortDefault: "Default (not set)",
-  effortCustomPh: "leave empty or type one",
+  effortCustomPh: "Default",
   effortUnknownHint:
     "This model declares no reasoning levels. Leave it empty for the provider default, or type a value manually; detection only confirms what the provider validates.",
   contextUnknownHint:
     "No context window yet. Click “Detect & recommend” (or type it) so auto-compact can be computed.",
-  capDetectApplyBtn: "Detect & recommend",
+  capDetectApplyBtn: "Auto-detect",
   capEmptyTitle: "Capabilities not detected yet",
   capEmptyHint:
     "Click “Detect & recommend” to fill reasoning levels, context window and the compact budget automatically. You can also type values manually.",
@@ -391,10 +391,10 @@ const ZH: Record<TKey, string> = {
   aboutDataDir: "供应商与会话数据位于",
   // List view
   profilesTitle: "配置供应商",
-  addBtn: "+ 新建",
+  addBtn: "新建",
   listError: "加载供应商失败：{err}",
   emptyState: "还没有供应商。",
-  emptyHint: "在终端运行 agent-switch add，或点击 + 新建。",
+  emptyHint: "在终端运行 agent-switch add，或点击新建。",
   cardModel: "模型",
   cardBaseUrl: "接口地址",
   cardProvider: "类型",
@@ -415,8 +415,8 @@ const ZH: Record<TKey, string> = {
   typeRelay: "中转站",
   typeOpenaiComp: "OpenAI 兼容（自部署）",
   typeOfficial: "官方直连",
-  typeRelayOpt: "中转站 (relay)",
-  typeOpenaiCompOpt: "OpenAI 兼容（vLLM / SGLang / …）",
+  typeRelayOpt: "中转站",
+  typeOpenaiCompOpt: "自部署（vLLM / SGLang / Ollama）",
   typeOfficialOpt: "官方直连（OpenAI / Anthropic）",
   typeOpenaiCompHint:
     "兼容任意 OpenAI 协议端点：vLLM、SGLang、llama.cpp、Ollama 等本地或自部署推理服务。",
@@ -430,7 +430,7 @@ const ZH: Record<TKey, string> = {
   newTitle: "新建供应商",
   fName: "显示名称",
   fNamePh: "我的服务商 A",
-  fDesc: "描述",
+  fDesc: "备注",
   fDescPh: "可选备注",
   fCli: "CLI / 协议",
   fType: "Provider 类型",
@@ -517,12 +517,12 @@ const ZH: Record<TKey, string> = {
   edManualValue: "手动设置",
   edCliSource: "来自已安装的 Codex CLI",
   effortDefault: "默认（不设置）",
-  effortCustomPh: "可留空或手动输入",
+  effortCustomPh: "默认",
   effortUnknownHint:
     "该模型没有声明思考档位。留空表示使用提供商默认；也可以手动输入。探测只确认提供商标明支持的档位。",
   contextUnknownHint:
     "还没拿到上下文窗口。点「探测并推荐」或手动填写后，才会计算自动压缩。",
-  capDetectApplyBtn: "探测并推荐",
+  capDetectApplyBtn: "自动探测",
   capEmptyTitle: "模型能力尚未检测",
   capEmptyHint:
     "点「探测并推荐」自动填入思考档位、上下文窗口和压缩预算；也可以直接手动填写。",

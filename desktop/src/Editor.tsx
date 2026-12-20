@@ -6,6 +6,17 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import {
+  ArrowLeft,
+  Check,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  KeyRound,
+  PlugZap,
+  RefreshCw,
+  Sparkles,
+} from "lucide-react";
+import {
   api,
   errorMessage,
   type EffortOption,
@@ -129,28 +140,7 @@ function shortTokens(raw: string): string {
   return String(n);
 }
 
-/** Numbered section heading used by the redesigned editor. */
-function EdSectionHead({
-  num,
-  title,
-  sub,
-}: {
-  num: string;
-  title: string;
-  sub: string;
-}) {
-  return (
-    <div className="ed-section-head">
-      <span className="ed-num">{num}</span>
-      <div>
-        <h3>{title}</h3>
-        <p>{sub}</p>
-      </div>
-    </div>
-  );
-}
-
-/** Animated disclosure used for advanced/optional fields. */
+/** Minimal inline disclosure for optional/advanced fields. */
 function EdDisclosure({
   title,
   badge,
@@ -167,13 +157,9 @@ function EdDisclosure({
   return (
     <div className={`ed-disclosure${open ? " is-open" : ""}`}>
       <button type="button" className="ed-disclosure-btn" onClick={onToggle}>
-        <span>
-          {title}
-          {badge != null && <em>{badge}</em>}
-        </span>
-        <span className="ed-chevron" aria-hidden="true">
-          ⌄
-        </span>
+        <ChevronRight size={14} className="ed-chevron" aria-hidden="true" />
+        <span className="ed-disclosure-title">{title}</span>
+        {badge != null && <span className="ed-disclosure-badge">{badge}</span>}
       </button>
       <div className="ed-disclosure-body">
         <div className="ed-disclosure-inner">{children}</div>
@@ -684,180 +670,172 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
   const selectedEffort = pickerOptions.find(
     (option) => option.value === form.effort,
   );
-  // The empty-state callout is only for profiles that still miss capability
-  // data; a fully filled (manual or previously saved) profile opens clean.
-  const capsIncomplete =
-    !form.effort.trim() ||
-    !form.context_window.trim() ||
-    !form.auto_compact_window.trim();
+  const ctxShort = shortTokens(form.context_window);
+  const outShort = shortTokens(form.max_output_tokens);
+  const compactShort = shortTokens(form.auto_compact_window);
 
   return (
     <div className="ed-page">
-      <div className="ed-card">
-        <header className="ed-header">
-          <button type="button" className="ed-back" onClick={onBack}>
-            <span aria-hidden="true">←</span>
+      <header className="ed-topbar">
+        <div className="ed-topbar-left">
+          <button
+            type="button"
+            className="btn ghost small ed-back-btn"
+            onClick={onBack}
+            title="Esc"
+          >
+            <ArrowLeft size={15} />
             {t("back")}
           </button>
-          <div className="ed-heading">
-            <span className="ed-eyebrow">
-              {editing ? t("edEyebrowEdit") : t("edEyebrowNew")}
-            </span>
-            <h2>{form.name.trim() || t("edUntitled")}</h2>
-            <div className="ed-pills">
-              <span className={`ed-pill ${isClaude ? "claude" : "codex"}`}>
-                {isClaude ? "Claude" : "Codex"}
-              </span>
-              <span className="ed-pill">
-                {isOfficial
-                  ? t("typeOfficialOpt")
-                  : form.provider_type === "vllm"
-                    ? t("typeOpenaiCompOpt")
-                    : t("typeRelayOpt")}
-              </span>
-              {form.model.trim() && (
-                <span className="ed-pill ed-pill-model">{form.model.trim()}</span>
-              )}
-            </div>
-          </div>
-          <div className="ed-header-actions">
+          <span className="ed-topbar-sep" aria-hidden="true" />
+          <h2 className="ed-topbar-title">
+            {form.name.trim() || (editing ? t("edEyebrowEdit") : t("edEyebrowNew"))}
+          </h2>
+          <span className={`cli-chip ${isClaude ? "claude" : "codex"}`}>
+            {isClaude ? "Claude" : "Codex"}
+          </span>
+        </div>
+        <div className="ed-topbar-actions">
+          {isOfficial && editing && (
             <button
               type="button"
-              className="btn secondary"
-              onClick={runTest}
-              disabled={test.status === "busy"}
+              className="btn secondary small"
+              onClick={runLogin}
+              title={t("loginHint")}
             >
-              {test.status === "busy" && <span className="ed-spinner" />}
-              {test.status === "busy" ? t("testing") : t("testBtn")}
+              <KeyRound size={13} />
+              {t("loginBtn")}
             </button>
-            {isOfficial && editing && (
-              <button
-                type="button"
-                className="btn secondary"
-                onClick={runLogin}
-                title={t("loginHint")}
-              >
-                {t("loginBtn")}
-              </button>
+          )}
+          <button
+            type="button"
+            className="btn secondary small"
+            onClick={runTest}
+            disabled={test.status === "busy"}
+          >
+            {test.status === "busy" ? (
+              <span className="ed-spinner" />
+            ) : (
+              <PlugZap size={13} />
             )}
+            {test.status === "busy" ? t("testing") : t("testBtn")}
+          </button>
+        </div>
+      </header>
+
+      <div className="ed-sheet">
+        <section className="ed-section">
+          <div className="ed-sec-head">
+            <h3>{t("edSecBasic")}</h3>
           </div>
-        </header>
+          <div className="ed-grid two">
+            <label className="ed-field">
+              <span className="ed-label">{t("fName")}</span>
+              <input
+                type="text"
+                value={form.name}
+                placeholder={t("fNamePh")}
+                onChange={(e) => set("name", e.target.value)}
+              />
+            </label>
+            <label className="ed-field">
+              <span className="ed-label">{t("fDesc")}</span>
+              <input
+                type="text"
+                value={form.description}
+                placeholder={t("fDescPh")}
+                onChange={(e) => set("description", e.target.value)}
+              />
+            </label>
+          </div>
+        </section>
 
-        <div className="ed-sections">
-          <section className="ed-section" style={{ animationDelay: "40ms" }}>
-            <EdSectionHead
-              num="01"
-              title={t("edSecBasic")}
-              sub={t("edSecBasicSub")}
-            />
-            <div className="ed-grid two">
-              <label className="ed-field">
-                <span>{t("fName")}</span>
-                <input
-                  type="text"
-                  value={form.name}
-                  placeholder={t("fNamePh")}
-                  onChange={(e) => set("name", e.target.value)}
-                />
-              </label>
-              <label className="ed-field">
-                <span>{t("fDesc")}</span>
-                <input
-                  type="text"
-                  value={form.description}
-                  placeholder={t("fDescPh")}
-                  onChange={(e) => set("description", e.target.value)}
-                />
-              </label>
-            </div>
-          </section>
+        <section className="ed-section">
+          <div className="ed-sec-head">
+            <h3>{t("edSecConnection")}</h3>
+          </div>
+          <div className="ed-grid two">
+            <label className="ed-field">
+              <span className="ed-label">{t("fCli")}</span>
+              <select
+                value={form.cli}
+                onChange={(e) => {
+                  const cli = e.target.value === "claude" ? "claude" : "codex";
+                  setForm((f) => ({
+                    ...f,
+                    cli,
+                    effort: "",
+                    context_window: "",
+                    max_output_tokens: "",
+                    auto_compact_window: "",
+                  }));
+                  setEffortOptions([]);
+                }}
+              >
+                <option value="codex">Codex (OpenAI)</option>
+                <option value="claude">Claude (Anthropic)</option>
+              </select>
+            </label>
+            <label className="ed-field">
+              <span className="ed-label">{t("fType")}</span>
+              <select
+                value={
+                  form.provider_type === "vllm" ||
+                  form.provider_type === "official"
+                    ? form.provider_type
+                    : "relay"
+                }
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setForm((f) => ({ ...f, provider_type: v }));
+                }}
+              >
+                <option value="relay">{t("typeRelayOpt")}</option>
+                <option value="vllm">{t("typeOpenaiCompOpt")}</option>
+                <option value="official">{t("typeOfficialOpt")}</option>
+              </select>
+            </label>
+          </div>
 
-          <section className="ed-section" style={{ animationDelay: "100ms" }}>
-            <EdSectionHead
-              num="02"
-              title={t("edSecConnection")}
-              sub={t("edSecConnectionSub")}
-            />
-            <div className="ed-grid two">
-              <label className="ed-field">
-                <span>{t("fCli")}</span>
-                <select
-                  value={form.cli}
-                  onChange={(e) => {
-                    const cli = e.target.value === "claude" ? "claude" : "codex";
-                    setForm((f) => ({
-                      ...f,
-                      cli,
-                      effort: "",
-                      context_window: "",
-                      max_output_tokens: "",
-                      auto_compact_window: "",
-                    }));
-                    setEffortOptions([]);
-                  }}
-                >
-                  <option value="codex">Codex (OpenAI)</option>
-                  <option value="claude">Claude (Anthropic)</option>
-                </select>
-              </label>
-              <label className="ed-field">
-                <span>{t("fType")}</span>
-                <select
-                  value={
-                    form.provider_type === "vllm" ||
-                    form.provider_type === "official"
-                      ? form.provider_type
-                      : "relay"
-                  }
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setForm((f) => ({ ...f, provider_type: v }));
-                  }}
-                >
-                  <option value="relay">{t("typeRelayOpt")}</option>
-                  <option value="vllm">{t("typeOpenaiCompOpt")}</option>
-                  <option value="official">{t("typeOfficialOpt")}</option>
-                </select>
-                {form.provider_type === "vllm" && (
-                  <span className="ed-hint">{t("typeOpenaiCompHint")}</span>
-                )}
-              </label>
-            </div>
-
-            {!isOfficial && (
-              <label className="ed-field ed-gap">
-                <span>{t("fBaseUrl")}</span>
-                <input
-                  type="text"
-                  value={form.base_url}
-                  placeholder={isClaude ? t("basePhClaude") : t("basePhCodex")}
-                  onChange={(e) => set("base_url", e.target.value)}
-                />
-              </label>
-            )}
-
+          {!isOfficial && (
             <label className="ed-field ed-gap">
-              <span>{t("fKey")}</span>
-              <div className="ed-input-action">
+              <span className="ed-label">{t("fBaseUrl")}</span>
+              <input
+                type="text"
+                className="mono"
+                value={form.base_url}
+                placeholder={isClaude ? t("basePhClaude") : t("basePhCodex")}
+                onChange={(e) => set("base_url", e.target.value)}
+              />
+            </label>
+          )}
+
+          <div className={`ed-grid ed-gap${isClaude && !isOfficial ? " two" : ""}`}>
+            <label className="ed-field">
+              <span className="ed-label">{t("fKey")}</span>
+              <div className="ed-input-wrap">
                 <input
                   type={showKey ? "text" : "password"}
+                  className="mono"
                   value={form.api_key}
                   placeholder={isOfficial ? t("keyPhOfficial") : t("keyPh")}
                   onChange={(e) => set("api_key", e.target.value)}
                 />
                 <button
                   type="button"
-                  className="ed-input-btn"
+                  className="ed-input-icon-btn"
                   onClick={() => setShowKey((s) => !s)}
+                  title={showKey ? t("hideKey") : t("showKey")}
+                  aria-label={showKey ? t("hideKey") : t("showKey")}
                 >
-                  {showKey ? t("hideKey") : t("showKey")}
+                  {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
                 </button>
               </div>
             </label>
 
             {isClaude && !isOfficial && (
-              <label className="ed-field ed-gap">
-                <span>{t("fAuthMode")}</span>
+              <label className="ed-field">
+                <span className="ed-label">{t("fAuthMode")}</span>
                 <select
                   value={form.auth_mode}
                   onChange={(e) =>
@@ -872,326 +850,281 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
                 </select>
               </label>
             )}
+          </div>
 
-            <EdDisclosure
-              title={t("edAdvanced")}
-              open={advancedOpen}
-              onToggle={() => setAdvancedOpen((v) => !v)}
+          <EdDisclosure
+            title={t("edAdvanced")}
+            badge={form.ca_cert.trim() ? "CA" : undefined}
+            open={advancedOpen}
+            onToggle={() => setAdvancedOpen((v) => !v)}
+          >
+            <label className="ed-field">
+              <span className="ed-label">{t("fCaCert")}</span>
+              <input
+                type="text"
+                className="mono"
+                value={form.ca_cert}
+                placeholder="/path/to/ca.pem"
+                onChange={(e) => set("ca_cert", e.target.value)}
+              />
+              <span className="ed-hint">{t("caCertHint")}</span>
+            </label>
+          </EdDisclosure>
+        </section>
+
+        <section className="ed-section">
+          <div className="ed-sec-head">
+            <h3>{t("edSecModel")}</h3>
+            <button
+              type="button"
+              className="btn ghost small ed-inline-action"
+              onClick={runFetchModels}
+              disabled={modelsBusy || !effectiveBaseUrl}
             >
-              <label className="ed-field">
-                <span>{t("fCaCert")}</span>
+              <RefreshCw size={13} className={modelsBusy ? "ed-spin" : ""} />
+              {modelsBusy ? t("fetchingModels") : t("fetchModelsBtn")}
+            </button>
+          </div>
+
+          <div className="ed-field">
+            <span className="ed-label">{t("fModel")}</span>
+            {listOptions.length > 0 && !modelCustom ? (
+              <select
+                className="mono"
+                value={form.model || listOptions[0]}
+                onChange={(e) => {
+                  if (e.target.value === MODEL_CUSTOM) {
+                    setModelCustom(true);
+                    return;
+                  }
+                  chooseModel(e.target.value);
+                }}
+              >
+                {form.model !== "" && !listOptions.includes(form.model) && (
+                  <option value={form.model}>{form.model}</option>
+                )}
+                {listOptions.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+                <option value={MODEL_CUSTOM}>{t("modelCustomOpt")}</option>
+              </select>
+            ) : (
+              <div className="ed-input-action">
                 <input
                   type="text"
-                  value={form.ca_cert}
-                  placeholder="C:\certs\vllm-ca.pem"
-                  onChange={(e) => set("ca_cert", e.target.value)}
+                  className="mono"
+                  value={form.model}
+                  placeholder={isClaude ? t("modelPhClaude") : t("modelPhCodex")}
+                  onChange={(e) => set("model", e.target.value)}
                 />
-                <span className="ed-hint">{t("caCertHint")}</span>
-              </label>
-            </EdDisclosure>
-          </section>
-
-          <section className="ed-section" style={{ animationDelay: "160ms" }}>
-            <EdSectionHead
-              num="03"
-              title={t("edSecModel")}
-              sub={t("edSecModelSub")}
-            />
-            <div className="ed-field">
-              <div className="ed-label-row">
-                <span>{t("fModel")}</span>
-                <button
-                  type="button"
-                  className="ed-link-btn"
-                  onClick={runFetchModels}
-                  disabled={modelsBusy || !effectiveBaseUrl}
-                >
-                  {modelsBusy && <span className="ed-spinner" />}
-                  {modelsBusy ? t("fetchingModels") : t("fetchModelsBtn")}
-                </button>
+                {models !== null && models.length > 0 && modelCustom && (
+                  <button
+                    type="button"
+                    className="btn secondary small"
+                    onClick={() => setModelCustom(false)}
+                  >
+                    {t("modelFromList")}
+                  </button>
+                )}
               </div>
-              {listOptions.length > 0 && !modelCustom ? (
+            )}
+            {modelsMsg && (
+              <div className={`ed-status ${modelsMsg.kind}`}>{modelsMsg.text}</div>
+            )}
+          </div>
+
+          <EdDisclosure
+            title={t("fModelList")}
+            badge={modelCount > 0 ? String(modelCount) : undefined}
+            open={modelsOpen}
+            onToggle={() => setModelsOpen((v) => !v)}
+          >
+            <label className="ed-field">
+              <input
+                type="text"
+                className="mono"
+                value={form.model_list}
+                placeholder={t("modelListPh")}
+                onChange={(e) => set("model_list", e.target.value)}
+              />
+            </label>
+          </EdDisclosure>
+        </section>
+
+        <section className="ed-section">
+          <div className="ed-sec-head">
+            <div className="ed-sec-title-group">
+              <h3>{t("fCapabilities")}</h3>
+              {caps?.effort_verified && (
+                <span className="status-chip ok">
+                  <Check size={11} />
+                  {t("edVerified")}
+                </span>
+              )}
+              {caps && !caps.effort_verified && (
+                <span className="status-chip muted">{caps.source}</span>
+              )}
+            </div>
+            <button
+              type="button"
+              className="btn secondary small"
+              onClick={() => runDetect()}
+              disabled={capsBusy || !form.model.trim()}
+              title={!form.model.trim() ? t("capNeedModel") : undefined}
+            >
+              {capsBusy ? (
+                <span className="ed-spinner" />
+              ) : (
+                <Sparkles size={13} />
+              )}
+              {capsBusy ? t("capProbing") : t("capDetectApplyBtn")}
+            </button>
+          </div>
+
+          <div className="ed-cap-grid" key={caps?.source ?? "catalog"}>
+            <label className="ed-field">
+              <div className="ed-label-row">
+                <span className="ed-label">{t("edMetricEffort")}</span>
+                {caps?.effort_verified && (
+                  <span className="ed-label-meta ok">✓</span>
+                )}
+              </div>
+              {pickerOptions.length > 0 ? (
                 <select
-                  value={form.model || listOptions[0]}
-                  onChange={(e) => {
-                    if (e.target.value === MODEL_CUSTOM) {
-                      setModelCustom(true);
-                      return;
-                    }
-                    chooseModel(e.target.value);
-                  }}
+                  value={form.effort}
+                  onChange={(e) => set("effort", e.target.value)}
+                  title={selectedEffort?.description || undefined}
                 >
-                  {form.model !== "" && !listOptions.includes(form.model) && (
-                    <option value={form.model}>{form.model}</option>
-                  )}
-                  {listOptions.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
+                  <option value="">{t("effortDefault")}</option>
+                  {pickerOptions.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
                     </option>
                   ))}
-                  <option value={MODEL_CUSTOM}>{t("modelCustomOpt")}</option>
+                  {form.effort !== "" &&
+                    !pickerOptions.some(
+                      (option) => option.value === form.effort,
+                    ) && <option value={form.effort}>{form.effort}</option>}
                 </select>
               ) : (
-                <div className="ed-input-action">
-                  <input
-                    type="text"
-                    value={form.model}
-                    placeholder={isClaude ? t("modelPhClaude") : t("modelPhCodex")}
-                    onChange={(e) => set("model", e.target.value)}
-                  />
-                  {models !== null && models.length > 0 && modelCustom && (
-                    <button
-                      type="button"
-                      className="ed-input-btn"
-                      onClick={() => setModelCustom(false)}
-                    >
-                      {t("modelFromList")}
-                    </button>
-                  )}
-                </div>
-              )}
-              <span className="ed-hint">
-                {isClaude ? t("modelHintClaude") : t("modelHintCodex")}
-              </span>
-              {modelsMsg && (
-                <span className={`ed-status ${modelsMsg.kind}`}>{modelsMsg.text}</span>
-              )}
-            </div>
-
-            <EdDisclosure
-              title={t("fModelList")}
-              badge={modelCount > 0 ? t("edModelCount", { n: modelCount }) : undefined}
-              open={modelsOpen}
-              onToggle={() => setModelsOpen((v) => !v)}
-            >
-              <label className="ed-field">
                 <input
                   type="text"
-                  value={form.model_list}
-                  placeholder={t("modelListPh")}
-                  onChange={(e) => set("model_list", e.target.value)}
+                  className="mono"
+                  value={form.effort}
+                  placeholder={t("effortCustomPh")}
+                  onChange={(e) => set("effort", e.target.value)}
                 />
-                <span className="ed-hint">{t("modelListHint")}</span>
-              </label>
-            </EdDisclosure>
-          </section>
+              )}
+            </label>
 
-          <section
-            className="ed-section ed-section--cap"
-            style={{ animationDelay: "220ms" }}
-          >
-            <div className="ed-cap-head">
-              <EdSectionHead
-                num="04"
-                title={t("fCapabilities")}
-                sub={t("edCapabilitiesSub")}
-              />
-              <div className="ed-cap-actions">
-                <button
-                  type="button"
-                  className="btn primary ed-probe"
-                  onClick={() => runDetect()}
-                  disabled={capsBusy || !form.model.trim()}
-                >
-                  {capsBusy ? (
-                    <span className="ed-spinner" />
-                  ) : (
-                    <span className="ed-spark" aria-hidden="true">
-                      {"✦"}
-                    </span>
-                  )}
-                  {capsBusy ? t("capProbing") : t("capDetectApplyBtn")}
-                </button>
+            <label className="ed-field">
+              <div className="ed-label-row">
+                <span className="ed-label">{t("edMetricContext")}</span>
+                {ctxShort && <span className="ed-label-meta">{ctxShort}</span>}
               </div>
-            </div>
-
-            {!caps && capsIncomplete && (
-              <div className="ed-cap-callout">
-                <span className="ed-cap-callout-ico" aria-hidden="true">
-                  ✦
-                </span>
-                <div>
-                  <strong>{t("capEmptyTitle")}</strong>
-                  <span>{t("capEmptyHint")}</span>
-                </div>
+              <div className="ed-input-wrap">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  className="mono"
+                  value={form.context_window}
+                  placeholder="—"
+                  onChange={(e) => set("context_window", e.target.value)}
+                />
+                <span className="ed-input-suffix">tok</span>
               </div>
-            )}
+            </label>
 
-            <div className="ed-metrics" key={caps?.source ?? "catalog"}>
-              <label className="ed-metric">
-                <span className="ed-metric-label">{t("edMetricEffort")}</span>
-                <div className="ed-metric-value">
-                  {pickerOptions.length > 0 ? (
-                    <select
-                      className="ed-effort-select"
-                      value={form.effort}
-                      onChange={(e) => set("effort", e.target.value)}
-                      title={selectedEffort?.description || undefined}
-                    >
-                      <option value="">{t("effortDefault")}</option>
-                      {pickerOptions.map((option) => (
-                        <option key={option.value} value={option.value}>
-                          {option.label}
-                        </option>
-                      ))}
-                      {form.effort !== "" &&
-                        !pickerOptions.some(
-                          (option) => option.value === form.effort,
-                        ) && <option value={form.effort}>{form.effort}</option>}
-                    </select>
-                  ) : (
-                    <input
-                      className="ed-effort-input"
-                      type="text"
-                      value={form.effort}
-                      placeholder={t("effortCustomPh")}
-                      onChange={(e) => set("effort", e.target.value)}
-                    />
-                  )}
+            {isClaude && (
+              <label className="ed-field">
+                <div className="ed-label-row">
+                  <span className="ed-label">{t("edMetricOutput")}</span>
+                  {outShort && <span className="ed-label-meta">{outShort}</span>}
                 </div>
-                <span
-                  className={`ed-metric-note${caps?.effort_verified ? " ok" : ""}`}
-                >
-                  {caps?.effort_verified
-                    ? `✓ ${t("edVerified")}`
-                    : caps
-                      ? caps.source === "cli"
-                        ? t("edCliSource")
-                        : t("edCatalogSource")
-                      : form.effort.trim()
-                        ? t("edManualValue")
-                        : t("edMetricUnset")}
-                </span>
-              </label>
-
-              <label className="ed-metric">
-                <span className="ed-metric-label">{t("edMetricContext")}</span>
-                <div className="ed-metric-value">
+                <div className="ed-input-wrap">
                   <input
                     type="text"
                     inputMode="numeric"
-                    value={form.context_window}
+                    className="mono"
+                    value={form.max_output_tokens}
                     placeholder="—"
-                    onChange={(e) => set("context_window", e.target.value)}
+                    onChange={(e) => set("max_output_tokens", e.target.value)}
                   />
-                  <span className="ed-unit">tok</span>
+                  <span className="ed-input-suffix">tok</span>
                 </div>
-                <span className="ed-metric-note">
-                  {shortTokens(form.context_window) || t("edMetricUnset")}
-                </span>
               </label>
-
-              {isClaude && (
-                <label className="ed-metric">
-                  <span className="ed-metric-label">{t("edMetricOutput")}</span>
-                  <div className="ed-metric-value">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={form.max_output_tokens}
-                      placeholder="—"
-                      onChange={(e) => set("max_output_tokens", e.target.value)}
-                    />
-                    <span className="ed-unit">tok</span>
-                  </div>
-                  <span className="ed-metric-note">
-                    {shortTokens(form.max_output_tokens) || t("edMetricUnset")}
-                  </span>
-                </label>
-              )}
-
-              <label className="ed-metric">
-                <span className="ed-metric-label">{t("edMetricCompact")}</span>
-                <div className="ed-metric-value">
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={form.auto_compact_window}
-                    placeholder="—"
-                    onChange={(e) => set("auto_compact_window", e.target.value)}
-                  />
-                  <span className="ed-unit">tok</span>
-                </div>
-                <span className="ed-metric-note">
-                  {shortTokens(form.auto_compact_window) || t("edMetricUnset")}
-                </span>
-              </label>
-            </div>
-
-            {caps && pickerOptions.length === 0 && (
-              <p className="ed-effort-desc">{t("effortUnknownHint")}</p>
-            )}
-            {caps && !form.context_window.trim() && (
-              <p className="ed-effort-desc">{t("contextUnknownHint")}</p>
-            )}
-            {selectedEffort?.description && (
-              <p className="ed-effort-desc">
-                <strong>{selectedEffort.label}</strong> — {selectedEffort.description}
-              </p>
             )}
 
-            <div className="ed-chip-row">
-              {caps ? (
-                <span
-                  className={`ed-chip${caps.source.includes("probe") ? " ok" : ""}`}
-                >
-                  {caps.source}
-                </span>
-              ) : (
-                <span className="ed-chip">{t("edNotProbed")}</span>
-              )}
-              {caps?.effort_verified && (
-                <span className="ed-chip ok">✓ {t("edVerified")}</span>
-              )}
-              {!form.model.trim() && (
-                <span className="ed-chip warn">{t("capNeedModel")}</span>
-              )}
-            </div>
+            <label className="ed-field">
+              <div className="ed-label-row">
+                <span className="ed-label">{t("edMetricCompact")}</span>
+                {compactShort && (
+                  <span className="ed-label-meta">{compactShort}</span>
+                )}
+              </div>
+              <div className="ed-input-wrap">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  className="mono"
+                  value={form.auto_compact_window}
+                  placeholder="—"
+                  onChange={(e) => set("auto_compact_window", e.target.value)}
+                />
+                <span className="ed-input-suffix">tok</span>
+              </div>
+            </label>
+          </div>
 
-            {capsMsg && (
-              <div className={`ed-status ${capsMsg.kind}`}>{capsMsg.text}</div>
-            )}
+          {selectedEffort?.description && (
+            <p className="ed-hint">
+              <strong>{selectedEffort.label}</strong> — {selectedEffort.description}
+            </p>
+          )}
 
+          {capsMsg && (
+            <div className={`ed-status ${capsMsg.kind}`}>{capsMsg.text}</div>
+          )}
+
+          {caps && caps.notes.length > 0 && (
             <EdDisclosure
               title={t("edWhy")}
               open={whyOpen}
               onToggle={() => setWhyOpen((v) => !v)}
             >
-              <p className="ed-why">{t("capabilitiesHint")}</p>
-              {caps?.notes.map((note, index) => (
-                <p key={`${index}-${note}`} className="ed-why">
-                  {note}
-                </p>
-              ))}
-              <p className="ed-why">{t("edWhyDetail")}</p>
+              <div className="ed-why">
+                {caps.notes.map((note, index) => (
+                  <p key={`${index}-${note}`}>{note}</p>
+                ))}
+              </div>
             </EdDisclosure>
-          </section>
-        </div>
-
-        {saveError && (
-          <p className="error-text ed-error">{t("saveError", { err: saveError })}</p>
-        )}
+          )}
+        </section>
 
         <footer className="ed-footer">
           <div className="ed-footer-status">
-            {test.status === "ok" && (
+            {saveError && (
+              <span className="ed-status fail">
+                {t("saveError", { err: saveError })}
+              </span>
+            )}
+            {!saveError && test.status === "ok" && (
               <span className="ed-status ok">
-                ✓ {t("testOk")}
+                {t("testOk")}
                 {test.model_count !== null &&
                   ` · ${t("modelsCount", { n: test.model_count })}`}
                 {test.message ? ` · ${test.message}` : ""}
               </span>
             )}
-            {test.status === "fail" && (
+            {!saveError && test.status === "fail" && (
               <span className="ed-status fail">
                 {t("testFail", { msg: test.message })}
               </span>
             )}
-            {loginMsg && (
+            {!saveError && loginMsg && (
               <span className={`ed-status ${loginMsg.kind}`}>{loginMsg.text}</span>
-            )}
-            {test.status === "idle" && !loginMsg && (
-              <span className="ed-footer-hint">{t("edFooterHint")}</span>
             )}
           </div>
           <div className="ed-footer-actions">
@@ -1200,9 +1133,10 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
             </button>
             <button
               type="button"
-              className="btn primary ed-save"
+              className="btn primary"
               onClick={runSave}
               disabled={saving || !form.name.trim() || (editing && form.id.trim() === "")}
+              title="⌘S / Ctrl+S"
             >
               {saving && <span className="ed-spinner" />}
               {saving ? t("saving") : t("save")}

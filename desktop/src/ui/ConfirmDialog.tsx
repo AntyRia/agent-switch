@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { AlertTriangle, HelpCircle } from "lucide-react";
 
 export interface ConfirmOptions {
@@ -49,7 +50,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
   return (
     <ConfirmContext.Provider value={confirm}>
       {children}
-      {req && (
+      {req && createPortal(
         <div
           className="modal-overlay"
           role="alertdialog"
@@ -84,7 +85,8 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </ConfirmContext.Provider>
   );

@@ -311,7 +311,9 @@ function AppInner() {
                 <span>Codex</span>
               </span>
               <span className="cli-dock-ver">
-                {status === null ? "…" : status.codex_version ?? "—"}
+                {status === null
+                  ? "…"
+                  : (status.codex_version?.replace(/^codex-cli\s+/i, "") ?? "—")}
               </span>
             </div>
             <div className="cli-dock-row">
@@ -324,7 +326,9 @@ function AppInner() {
                 <span>Claude</span>
               </span>
               <span className="cli-dock-ver">
-                {status === null ? "…" : status.claude_version ?? "—"}
+                {status === null
+                  ? "…"
+                  : (status.claude_version?.replace(/\s*\(Claude Code\)$/i, "") ?? "—")}
               </span>
             </div>
           </button>
