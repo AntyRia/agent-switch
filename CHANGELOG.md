@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-20
+
+### Added
+
+- **Redesigned Desktop UI (Sidebar Shell, Light/Dark Themes & Native Editor).**
+  - Replaced the old topbar layout with a unified left-sidebar shell (responsive compact mode on narrow windows), Lucide icons, Light / Dark / System theme switcher, stacked Toast notifications, and custom non-blocking confirmation dialogs.
+  - Rebuilt the Provider Editor into a flat, hairline-divided native desktop settings sheet with overflow-proof capability inputs, embedded token suffixes, inline key visibility toggle, and keyboard shortcuts (`Cmd/Ctrl+S` to save, `Esc` to go back).
+  - Added engine filter pills and instant search on Providers and Sessions, Recent Workspaces chips in the Launch modal, optimistic pin/rename/delete in Sessions, and dark-mode-ready interactive charts, tooltips, sortable columns, and a viewport-portaled session drawer in Usage.
+- **Settings & CLI improvements.**
+  - Added searchable live log viewer with one-click copy in Settings, and surfaced `pool_dir` in `ags settings`.
+
+### Fixed
+
+- **Security & updater hardening.**
+  - Added `ProfileStore::validate_id` path-traversal protection and atomic `0o600` profile writes on Unix.
+  - Enforced fail-closed SHA-256 verification (`verify_against_sums_strict`) in the updater and added SHA-256 verification to `scripts/install.sh` and `scripts/install.ps1`.
+  - Hardened macOS update scripts (safe quoting, temp cleanup, atomic swap with rollback) and Windows update helper (`CREATE_NO_WINDOW`, filename validation).
+  - Protected Unix `kill` against `pid <= 1` and PID reuse via process-identity checks, and fixed Windows `ERROR_ACCESS_DENIED` handling so elevated unrelated `node.exe` processes no longer lock sessions as `Unknown`.
+  - Isolated API keys on non-AppleScript Unix terminals via the Unix socket env bridge when `nc` is available.
+- **Core, CLI & desktop bug fixes.**
+  - Deduplicated resumed Codex rollout copies in both `list_usage` and `export_csv`.
+  - Fixed Windows PowerShell duplicate argument passing and Alacritty terminal launch flags.
+  - Prevented background model-list sync from clobbering concurrent profile edits; routed vLLM `/metrics` through `http::client_for_ca` with proxy/private-CA support and fixed Windows semicolon `ProxyServer` parsing; forwarded proxy env vars during official login.
+  - Guarded pool migration against nested parent/child targets and symlink/junction traversal; unified runtime log rotation (`.old.log`, daily & 5 MB rollover); made session metadata writes atomic and cleaned Codex titles when clearing unpinned sessions.
+  - Portaled all desktop modals and the Usage session drawer to `document.body` so WebKit stacking/transform contexts never clip overlays.
+
+### Changed
+
+- **Performance & polling optimizations.**
+  - Added `(path, mtime, size)` process-level metadata caching in session scanning and parallelized uncached transcript parsing with `std::thread::scope`, plus streaming `BufWriter` CSV export.
+  - Paused desktop background polling automatically when the window is hidden (`visibilitychange`) and parallelized capability probing.
+
 ## [0.4.28] - 2026-12-15
 
 ### Fixed

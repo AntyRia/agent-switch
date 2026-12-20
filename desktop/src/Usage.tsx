@@ -604,10 +604,7 @@ function CacheHealth({
           <h3>{copy.cacheTitle}</h3>
           <p>{copy.cacheSub}</p>
         </div>
-        <span className="usage-live">
-          <i />
-          {copy.live}
-        </span>
+        <span className="usage-live">{copy.live}</span>
       </div>
 
       <div className="usage-cache-client">

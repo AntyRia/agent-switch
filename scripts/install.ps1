@@ -62,7 +62,7 @@ try {
         Write-Host "Verifying SHA-256 checksum ..."
         $sumsFile = Join-Path $tmpDir "SHA256SUMS.txt"
         Invoke-WebRequest -Uri $sumsAsset.browser_download_url -OutFile $sumsFile
-        $expectedLine = Get-Content $sumsFile | Where-Object { $_ -match ("^([0-9a-fA-F]{64})\s+" + [Regex]::Escape($AssetName) + "$") } | Select-Object -First 1
+        $expectedLine = Get-Content $sumsFile | Where-Object { $_ -match ("^([0-9a-fA-F]{64})\s+\*?" + [Regex]::Escape($AssetName) + "$") } | Select-Object -First 1
         if ($expectedLine) {
             $expected = ($expectedLine -split '\s+')[0].ToLowerInvariant()
             $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()

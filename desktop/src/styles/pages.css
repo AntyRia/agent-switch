@@ -162,9 +162,14 @@
 .launch-profile-line {
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   margin: 0 0 16px;
   font-size: 13px;
+}
+
+.launch-profile-line .mono {
+  word-break: break-all;
 }
 
 .field {
@@ -1841,6 +1846,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
 
 .usage-drawer-kpis span {
@@ -2047,6 +2053,11 @@ h3.usage-drawer-section {
   display: grid;
   grid-template-columns: minmax(0, 1.8fr) minmax(110px, 0.8fr);
   gap: 10px;
+}
+
+.settings-two-col input {
+  width: 100%;
+  min-width: 0;
 }
 
 .settings-item-actions {

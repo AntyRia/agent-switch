@@ -89,7 +89,7 @@ curl -fsSL -o "${TMP}/as.zip" "$URL"
 if [ -n "${SUMS_URL:-}" ]; then
   echo "Verifying SHA-256 checksum ..."
   curl -fsSL -o "${TMP}/SHA256SUMS.txt" "$SUMS_URL"
-  EXPECTED="$(awk -v a="$ASSET" '$2 == a {print tolower($1); exit}' "${TMP}/SHA256SUMS.txt")"
+  EXPECTED="$(awk -v a="$ASSET" '{ f=$2; sub(/^\*/, "", f); sub(/\r$/, "", f); if (f == a) { print tolower($1); exit } }' "${TMP}/SHA256SUMS.txt")"
   if [ -n "$EXPECTED" ]; then
     if command -v sha256sum >/dev/null 2>&1; then
       ACTUAL="$(sha256sum "${TMP}/as.zip" | awk '{print tolower($1)}')"
