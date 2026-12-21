@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-21
+
+### Fixed
+
+- **Rate-limit-proof update checks behind shared proxy IPs.** When
+  `api.github.com` rejects unauthenticated update checks (e.g. HTTP 403 rate
+  limit exceeded on shared proxy/NAT exit IPs), the updater now automatically
+  falls back to GitHub's web redirect (`releases/latest` →
+  `releases/tag/<tag>`) and the release's `SHA256SUMS.txt` manifest, neither
+  of which counts against the GitHub REST API quota. Also forwards
+  `GITHUB_TOKEN` / `GH_TOKEN` when present and strips optional `*` prefixes in
+  `SHA256SUMS.txt` entries.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added
