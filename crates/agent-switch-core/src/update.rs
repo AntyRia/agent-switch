@@ -21,6 +21,7 @@ use crate::profile_store::config_root;
 /// The public repository the updater reads from.
 pub const REPO: &str = "AntyRia/agent-switch";
 pub const RELEASES_URL: &str = "https://github.com/AntyRia/agent-switch/releases";
+const LATEST_WEB_URL: &str = "https://github.com/AntyRia/agent-switch/releases/latest";
 const API_URL: &str = "https://api.github.com/repos/AntyRia/agent-switch/releases/latest";
 const USER_AGENT: &str = "agent-switch-updater";
 const CACHE_FILE: &str = "update-check.json";
@@ -303,7 +304,10 @@ pub fn parse_sums(text: &str) -> Vec<(String, String)> {
             let (digest, name) = line.split_once(char::is_whitespace)?;
             let digest = digest.trim();
             if digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()) {
-                Some((digest.to_ascii_lowercase(), name.trim().to_string()))
+                Some((
+                    digest.to_ascii_lowercase(),
+                    name.trim().trim_start_matches('*').to_string(),
+                ))
             } else {
                 None
             }
@@ -660,15 +664,93 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 fn fetch_latest(timeout: Duration) -> Result<Release> {
-    let text = client_for(API_URL)
+    match fetch_latest_via_api(timeout) {
+        Ok(release) => Ok(release),
+        Err(api_err) => {
+            // Shared proxy / NAT exit IPs frequently exhaust GitHub's 60 req/h
+            // unauthenticated REST API quota (HTTP 403). Fall back to GitHub's
+            // web redirect (`releases/latest` -> `releases/tag/<tag>`) and the
+            // release's `SHA256SUMS.txt`, neither of which hits api.github.com.
+            fetch_latest_via_web(timeout).or(Err(api_err))
+        }
+    }
+}
+
+fn fetch_latest_via_api(timeout: Duration) -> Result<Release> {
+    let mut req = client_for(API_URL)
         .get(API_URL)
         .timeout(timeout)
-        .set("User-Agent", USER_AGENT)
+        .set("User-Agent", USER_AGENT);
+    if let Some(token) = std::env::var("GITHUB_TOKEN")
+        .ok()
+        .or_else(|| std::env::var("GH_TOKEN").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        req = req.set("Authorization", &format!("Bearer {token}"));
+    }
+    let text = req
         .call()
         .map_err(|e| Error::Other(format!("release check failed: {e}")))?
         .into_string()
         .map_err(|e| Error::Other(format!("release check failed: {e}")))?;
     serde_json::from_str(&text).map_err(|e| Error::Other(format!("release check failed: {e}")))
+}
+
+fn fetch_latest_via_web(timeout: Duration) -> Result<Release> {
+    let resp = client_for(LATEST_WEB_URL)
+        .head(LATEST_WEB_URL)
+        .timeout(timeout)
+        .set("User-Agent", USER_AGENT)
+        .call()
+        .map_err(|e| Error::Other(format!("web release check failed: {e}")))?;
+    let tag = parse_tag_from_release_url(resp.get_url())
+        .ok_or_else(|| Error::Other(format!("unexpected redirect URL: {}", resp.get_url())))?;
+    let sums_url = format!("{RELEASES_URL}/download/{tag}/SHA256SUMS.txt");
+    let sums_text = client_for(&sums_url)
+        .get(&sums_url)
+        .timeout(timeout)
+        .set("User-Agent", USER_AGENT)
+        .call()
+        .map_err(|e| Error::Other(format!("failed to fetch SHA256SUMS.txt: {e}")))?
+        .into_string()
+        .map_err(|e| Error::Other(format!("failed to read SHA256SUMS.txt: {e}")))?;
+    release_from_sums(&tag, &sums_text)
+        .ok_or_else(|| Error::Other(format!("empty SHA256SUMS.txt for {tag}")))
+}
+
+fn parse_tag_from_release_url(url: &str) -> Option<String> {
+    let clean = url.split(['?', '#']).next()?.trim_end_matches('/');
+    let (_, tag) = clean.rsplit_once("/releases/tag/")?;
+    if tag.is_empty() || tag.contains('/') {
+        return None;
+    }
+    Some(tag.to_string())
+}
+
+fn release_from_sums(tag: &str, sums_text: &str) -> Option<Release> {
+    let entries = parse_sums(sums_text);
+    if entries.is_empty() {
+        return None;
+    }
+    let mut assets: Vec<Asset> = entries
+        .into_iter()
+        .map(|(_, name)| Asset {
+            browser_download_url: format!("{RELEASES_URL}/download/{tag}/{name}"),
+            name,
+        })
+        .collect();
+    if !assets.iter().any(|a| a.name == "SHA256SUMS.txt") {
+        assets.push(Asset {
+            name: "SHA256SUMS.txt".to_string(),
+            browser_download_url: format!("{RELEASES_URL}/download/{tag}/SHA256SUMS.txt"),
+        });
+    }
+    Some(Release {
+        tag_name: tag.to_string(),
+        html_url: format!("{RELEASES_URL}/tag/{tag}"),
+        assets,
+    })
 }
 
 fn cache_path() -> PathBuf {
@@ -847,6 +929,52 @@ mod tests {
             sums[1].0,
             "1dd0e13e91f0a6307ee4a5e96304f49435333ecb27585bad3f2e80df741cc5b5"
         );
+        // Binary-mode '*' prefix is stripped cleanly.
+        let bin = parse_sums(
+            "6912fd72149ba451acb25aa4ef231b2389720e8f1f69514ef50ca04a6ba9c93a *Agent.Switch_0.5.0_x64-setup.exe\n",
+        );
+        assert_eq!(bin.len(), 1);
+        assert_eq!(bin[0].1, "Agent.Switch_0.5.0_x64-setup.exe");
+    }
+
+    #[test]
+    fn parse_tag_from_release_url_extracts_tag() {
+        assert_eq!(
+            parse_tag_from_release_url("https://github.com/AntyRia/agent-switch/releases/tag/v0.5.0"),
+            Some("v0.5.0".to_string())
+        );
+        assert_eq!(
+            parse_tag_from_release_url(
+                "https://github.com/AntyRia/agent-switch/releases/tag/v0.5.0/?foo=bar#top"
+            ),
+            Some("v0.5.0".to_string())
+        );
+        assert_eq!(
+            parse_tag_from_release_url("https://github.com/AntyRia/agent-switch/releases"),
+            None
+        );
+        assert_eq!(
+            parse_tag_from_release_url("https://github.com/AntyRia/agent-switch/releases/tag/"),
+            None
+        );
+    }
+
+    #[test]
+    fn release_from_sums_builds_assets_and_sums_entry() {
+        let text = concat!(
+            "fd7f96123479b5a61257d8f3fe3b5c6d679e07479e8ca01d28fa99473cd2e828  Agent.Switch_0.5.0_x64-setup.exe\n",
+            "e4afc436de7547fe64376aaace6f17905d0530f0f451840e329e5e7e584b41fc  agent-switch-0.5.0-x86_64-pc-windows-msvc.zip\n",
+        );
+        let rel = release_from_sums("v0.5.0", text).expect("release");
+        assert_eq!(rel.tag_name, "v0.5.0");
+        assert_eq!(rel.html_url, format!("{RELEASES_URL}/tag/v0.5.0"));
+        assert_eq!(rel.assets.len(), 3);
+        assert_eq!(
+            rel.assets[0].browser_download_url,
+            format!("{RELEASES_URL}/download/v0.5.0/Agent.Switch_0.5.0_x64-setup.exe")
+        );
+        assert!(rel.assets.iter().any(|a| a.name == "SHA256SUMS.txt"));
+        assert!(release_from_sums("v0.5.0", "").is_none());
     }
 
     #[test]
