@@ -770,6 +770,15 @@ pub fn fetch_server_cache(
     api_key: Option<&str>,
     ca_cert: Option<&str>,
 ) -> ServerCacheStats {
+    fetch_server_cache_with_policy(base_url, api_key, ca_cert, crate::http::ProxyPolicy::Auto)
+}
+
+pub fn fetch_server_cache_with_policy(
+    base_url: &str,
+    api_key: Option<&str>,
+    ca_cert: Option<&str>,
+    policy: crate::http::ProxyPolicy,
+) -> ServerCacheStats {
     let endpoint = metrics_url(base_url);
     if endpoint == "/metrics" {
         return ServerCacheStats {
@@ -789,7 +798,17 @@ pub fn fetch_server_cache(
 
     // Reuse proxy + private CA configuration so HTTPS self-hosted vLLM
     // servers and proxied endpoints work just like connection probes.
-    let (agent, _proxy) = crate::http::client_for_ca(&endpoint, ca_cert);
+    let (agent, _proxy) = match crate::http::client_for_policy(&endpoint, ca_cert, policy) {
+        Ok(pair) => pair,
+        Err(e) => {
+            return ServerCacheStats {
+                ok: false,
+                message: e.to_string(),
+                endpoint,
+                ..Default::default()
+            };
+        }
+    };
     let mut request = agent.get(&endpoint).timeout(Duration::from_secs(4));
     if let Some(key) = api_key.filter(|k| !k.is_empty()) {
         request = request.set("Authorization", &format!("Bearer {key}"));

@@ -93,6 +93,9 @@ pub struct ProfileView {
     /// "codex" or "claude" (legacy profiles normalize to "codex").
     pub cli: String,
     pub has_api_key: bool,
+    /// True when an official profile has a valid subscription login stored in
+    /// its isolated runtime home.
+    pub official_logged_in: bool,
     /// When true, launches and session resumes for this provider always use
     /// the global configured proxy and lock per-session proxy switching.
     pub use_proxy: bool,
@@ -237,6 +240,13 @@ pub struct TestInput {
     /// Extra CA bundle for a self-hosted HTTPS endpoint (private CA).
     #[serde(default)]
     pub ca_cert: Option<String>,
+    /// Optional profile/draft id so keyless official profiles can inspect
+    /// subscription login status in their isolated home.
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    /// When true, enforce and route through the configured global proxy.
+    #[serde(default)]
+    pub use_proxy: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -265,6 +275,13 @@ pub struct ModelsInput {
     /// Extra CA bundle for a self-hosted HTTPS endpoint (private CA).
     #[serde(default)]
     pub ca_cert: Option<String>,
+    /// Optional profile/draft id so keyless official profiles can fetch
+    /// models using their isolated subscription login.
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    /// When true, enforce and route through the configured global proxy.
+    #[serde(default)]
+    pub use_proxy: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -287,6 +304,34 @@ pub struct LaunchOut {
     pub runtime_id: String,
     pub script_path: String,
     pub warning: Option<String>,
+}
+
+/// Input for logging in to a new official profile before the editor saves
+/// it. `id` is the draft id the editor will eventually persist, so the
+/// isolated runtime (and its subscription credential) carries over to the
+/// saved profile.
+#[derive(Debug, Deserialize)]
+pub struct LoginDraftIn {
+    pub id: String,
+    #[serde(default)]
+    pub cli: String,
+    #[serde(default)]
+    pub model: String,
+}
+
+/// Official subscription-login status for a saved profile or unsaved draft.
+#[derive(Debug, Serialize)]
+pub struct OfficialLoginStatusOut {
+    pub logged_in: bool,
+    pub mode: Option<String>,
+}
+
+/// Final result of a background official-account OAuth login (no terminal window).
+#[derive(Debug, Serialize)]
+pub struct LoginOut {
+    pub ok: bool,
+    pub logged_in: bool,
+    pub message: String,
 }
 
 /// One resumable conversation from the per-profile session pool.
@@ -396,7 +441,7 @@ fn profile_out(p: &Profile) -> ProfileOut {
             api_key_env: p.provider.api_key_env.clone().filter(|k| !k.is_empty()),
             auth_mode: p.provider.auth_mode.clone().filter(|k| !k.is_empty()),
             ca_cert: p.provider.ca_cert.clone().filter(|k| !k.trim().is_empty()),
-            use_proxy: p.provider.use_proxy,
+            use_proxy: p.requires_proxy(),
         },
         model: ModelOut {
             default: p.model.default.clone(),
@@ -475,29 +520,39 @@ fn profile_in(p: ProfileIn) -> Profile {
 #[tauri::command]
 pub async fn list_profiles() -> Result<Vec<ProfileView>, String> {
     blocking(|| {
-        let profiles = ProfileStore::new().list().map_err(|e| e.to_string())?;
+        let store = ProfileStore::new();
+        let profiles = store.list().map_err(|e| e.to_string())?;
         Ok(profiles
             .iter()
-            .map(|p| ProfileView {
-                id: p.id.clone(),
-                name: p.name.clone(),
-                description: p.description.clone(),
-                model: p.model.default.clone(),
-                base_url: p.provider.base_url.clone(),
-                provider_type: p.provider.provider_type.clone(),
-                cli: p.engine().value().to_string(),
-                has_api_key: p
-                    .provider
-                    .api_key
-                    .as_deref()
-                    .map(|k| !k.is_empty())
-                    .unwrap_or(false)
-                    || p.provider
-                        .api_key_env
+            .map(|p| {
+                let official_logged_in = if p.is_official() {
+                    agent_switch_core::runtime::official_auth_status(&store, &p.id, p.engine())
+                        .logged_in
+                } else {
+                    false
+                };
+                ProfileView {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    description: p.description.clone(),
+                    model: p.model.default.clone(),
+                    base_url: p.provider.base_url.clone(),
+                    provider_type: p.provider.provider_type.clone(),
+                    cli: p.engine().value().to_string(),
+                    has_api_key: p
+                        .provider
+                        .api_key
                         .as_deref()
                         .map(|k| !k.is_empty())
-                        .unwrap_or(false),
-                use_proxy: p.provider.use_proxy,
+                        .unwrap_or(false)
+                        || p.provider
+                            .api_key_env
+                            .as_deref()
+                            .map(|k| !k.is_empty())
+                            .unwrap_or(false),
+                    official_logged_in,
+                    use_proxy: p.requires_proxy(),
+                }
             })
             .collect())
     })
@@ -537,6 +592,10 @@ pub async fn save_profile(p: ProfileIn, create: Option<bool>) -> Result<IdOut, S
                 }
             }
         }
+        // Official vendor-direct providers always require the global proxy.
+        if profile.is_official() {
+            profile.provider.use_proxy = true;
+        }
         let id = profile.id.clone();
         ProfileStore::validate_id(&id).map_err(|e| e.to_string())?;
         if create.unwrap_or(false) && store.path_for(&id).exists() {
@@ -561,6 +620,12 @@ pub async fn set_profile_use_proxy(id: String, use_proxy: bool) -> Result<(), St
         let store = ProfileStore::new();
         ProfileStore::validate_id(&id).map_err(|e| e.to_string())?;
         let mut profile = store.get(&id).map_err(|e| e.to_string())?;
+        if profile.is_official() && !use_proxy {
+            return Err(
+                "official direct providers require the configured global proxy and cannot disable it"
+                    .to_string(),
+            );
+        }
         if profile.provider.use_proxy == use_proxy {
             return Ok(());
         }
@@ -604,7 +669,36 @@ pub async fn test_connection(t: TestInput) -> Result<TestOut, String> {
         let key = resolve_editor_key(&t.api_key, t.api_key_env.as_deref());
         let engine = Engine::parse(&t.engine);
         let official = t.provider_type.trim().eq_ignore_ascii_case("official");
-        let r = health::test_engine(
+        if official {
+            let settings = Settings::load();
+            if settings.proxy_url().is_none() {
+                return Ok(TestOut {
+                    ok: false,
+                    message: "official direct providers require a global proxy — configure proxy host and port in Settings first".to_string(),
+                    model_count: None,
+                });
+            }
+            if key.trim().is_empty() {
+                let store = ProfileStore::new();
+                let r = health::test_official_subscription(
+                    &store,
+                    t.profile_id.as_deref(),
+                    engine,
+                    &settings,
+                );
+                return Ok(TestOut {
+                    ok: r.ok,
+                    message: r.message,
+                    model_count: r.model_count,
+                });
+            }
+        }
+        let policy = if official || t.use_proxy == Some(true) {
+            agent_switch_core::http::ProxyPolicy::RequireSettings
+        } else {
+            agent_switch_core::http::ProxyPolicy::Auto
+        };
+        let r = health::test_engine_with_policy(
             engine,
             &t.base_url,
             &key,
@@ -612,6 +706,7 @@ pub async fn test_connection(t: TestInput) -> Result<TestOut, String> {
             t.auth_mode.as_deref(),
             official,
             t.ca_cert.as_deref(),
+            policy,
         )
         .map_err(|e| e.to_string())?;
         Ok(TestOut {
@@ -625,24 +720,59 @@ pub async fn test_connection(t: TestInput) -> Result<TestOut, String> {
 
 /// Fetch the provider's model list for the GIVEN fields. The engine picks
 /// the endpoint: codex → GET <base>/models, claude → GET <base>/v1/models
-/// (each falls back to the other URL convention).
+/// (each falls back to the other URL convention). Keyless official profiles
+/// query their official account / CLI catalog via the configured global proxy.
 #[tauri::command]
 pub async fn fetch_models(m: ModelsInput) -> Result<ModelsOut, String> {
     blocking(move || {
         let key = resolve_editor_key(&m.api_key, m.api_key_env.as_deref());
         let engine = Engine::parse(&m.engine);
+        let official = m.provider_type.trim().eq_ignore_ascii_case("official");
+        if official {
+            let settings = Settings::load();
+            if settings.proxy_url().is_none() {
+                return Ok(ModelsOut {
+                    ok: false,
+                    message: "official direct providers require a global proxy — configure proxy host and port in Settings first".to_string(),
+                    max_model_len: None,
+                    models: vec![],
+                });
+            }
+            if key.trim().is_empty() {
+                let store = ProfileStore::new();
+                let r = agent_switch_core::models::fetch_official_models(
+                    &store,
+                    m.profile_id.as_deref(),
+                    engine,
+                    &settings,
+                )
+                .map_err(|e| e.to_string())?;
+                return Ok(ModelsOut {
+                    ok: r.ok,
+                    message: r.message,
+                    max_model_len: r.max_model_len,
+                    models: r.models,
+                });
+            }
+        }
         // Official claude always speaks the vendor's x-api-key convention.
-        let auth_mode = if m.provider_type.trim().eq_ignore_ascii_case("official") {
+        let auth_mode = if official {
             Some("api_key")
         } else {
             m.auth_mode.as_deref()
         };
-        let r = agent_switch_core::models::fetch_models(
+        let policy = if official || m.use_proxy == Some(true) {
+            agent_switch_core::http::ProxyPolicy::RequireSettings
+        } else {
+            agent_switch_core::http::ProxyPolicy::Auto
+        };
+        let r = agent_switch_core::models::fetch_models_with_policy(
             engine,
             &m.base_url,
             &key,
             auth_mode,
             m.ca_cert.as_deref(),
+            policy,
         )
         .map_err(|e| e.to_string())?;
         Ok(ModelsOut {
@@ -688,6 +818,9 @@ pub struct CapabilitiesInput {
     pub server_max_len: Option<u32>,
     #[serde(default)]
     pub probe: Option<bool>,
+    /// When true, enforce and route through the configured global proxy.
+    #[serde(default)]
+    pub use_proxy: Option<bool>,
 }
 
 /// Recommended profile fields (highest effort, full context, output ceiling
@@ -715,6 +848,11 @@ pub async fn detect_capabilities(
         let key = resolve_editor_key(&c.api_key, c.api_key_env.as_deref());
         let engine = Engine::parse(&c.engine);
         let official = c.provider_type.trim().eq_ignore_ascii_case("official");
+        let proxy_policy = if official || c.use_proxy == Some(true) {
+            agent_switch_core::http::ProxyPolicy::RequireSettings
+        } else {
+            agent_switch_core::http::ProxyPolicy::Auto
+        };
         let input = agent_switch_core::capabilities::ProbeInput {
             engine,
             base_url: &c.base_url,
@@ -724,6 +862,7 @@ pub async fn detect_capabilities(
             official,
             ca_cert: c.ca_cert.as_deref(),
             server_max_len: c.server_max_len,
+            proxy_policy,
         };
         agent_switch_core::capabilities::detect(&input, c.probe.unwrap_or(true))
             .map_err(|e| e.to_string())
@@ -764,14 +903,23 @@ pub async fn launch_profile(
             Some(w) => PathBuf::from(w),
             None => std::env::current_dir().map_err(|e| e.to_string())?,
         };
+        let settings = settings_for_launch(Settings::load(), &profile, use_proxy)?;
         if profile.engine() == Engine::Codex && !profile.is_official() {
             let store_bg = store.clone();
             let profile_bg = profile.clone();
+            let sync_policy = if settings.proxy_url().is_some() {
+                agent_switch_core::http::ProxyPolicy::RequireSettings
+            } else {
+                agent_switch_core::http::ProxyPolicy::Direct
+            };
             std::thread::spawn(move || {
-                let _ = agent_switch_core::models::sync_profile_models(&store_bg, &profile_bg);
+                let _ = agent_switch_core::models::sync_profile_models_with_policy(
+                    &store_bg,
+                    &profile_bg,
+                    sync_policy,
+                );
             });
         }
-        let settings = settings_for_launch(Settings::load(), &profile, use_proxy)?;
         // Unique script stem prevents two rapid launches of the same profile
         // from overwriting each other's start script before PowerShell reads it.
         let seq = LAUNCH_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -802,41 +950,84 @@ pub async fn launch_profile(
     .await
 }
 
-/// Official-account login for a profile: opens a terminal in the
-/// profile's isolated home running `codex login` / `claude` (login
-/// screen). Forwards the configured proxy so logins work behind a local proxy.
+/// Run the official-account OAuth login silently in the background (no
+/// terminal window) through the configured global proxy and return the final
+/// login result. Shared by saved-profile login and pre-save official drafts.
+fn run_official_login_background(
+    store: &ProfileStore,
+    profile: &Profile,
+    use_proxy: Option<bool>,
+) -> Result<LoginOut, String> {
+    let workspace = std::env::current_dir().map_err(|e| e.to_string())?;
+    let settings = settings_for_launch(Settings::load(), profile, use_proxy)?;
+    let outcome = launcher::run_background_login(store, profile, &settings, &workspace)
+        .map_err(|e| e.to_string())?;
+    Ok(LoginOut {
+        ok: outcome.ok,
+        logged_in: outcome.logged_in,
+        message: outcome.message,
+    })
+}
+
+/// Official-account login for a profile: runs `codex login` / `claude auth login`
+/// silently in the background (browser opens directly, no console window on
+/// Windows) through the configured global proxy and returns the final result.
 #[tauri::command]
-pub async fn login_profile(id: String, use_proxy: Option<bool>) -> Result<LaunchOut, String> {
+pub async fn login_profile(id: String, use_proxy: Option<bool>) -> Result<LoginOut, String> {
     blocking(move || {
         let store = ProfileStore::new();
         let profile = store.get(&id).map_err(|e| e.to_string())?;
-        let workspace = std::env::current_dir().map_err(|e| e.to_string())?;
-        let settings = settings_for_launch(Settings::load(), &profile, use_proxy)?;
-        let launch =
-            launcher::prepare_login_with_settings(&store, &profile, &settings, &workspace)
-                .map_err(|e| e.to_string())?;
-        let warning = match launcher::open_in_system_terminal(
-            &launch.script_path,
-            &workspace,
-            &launch.env,
-            &settings.terminal,
-        ) {
-            Ok(outcome) => {
-                if outcome.used_fallback {
-                    Some(format!(
-                        "configured terminal unavailable; opened in '{}' instead",
-                        outcome.label
-                    ))
-                } else {
-                    None
-                }
+        run_official_login_background(&store, &profile, use_proxy)
+    })
+    .await
+}
+
+/// Official-account login for a new editor draft, before the profile file
+/// exists. Uses the draft's eventual id so the isolated home and its login
+/// credential are reused after Save.
+#[tauri::command]
+pub async fn login_draft(
+    draft: LoginDraftIn,
+    use_proxy: Option<bool>,
+) -> Result<LoginOut, String> {
+    blocking(move || {
+        let store = ProfileStore::new();
+        ProfileStore::validate_id(&draft.id).map_err(|e| e.to_string())?;
+        if store.path_for(&draft.id).exists() {
+            return Err(format!(
+                "profile already exists: {} — use login_profile for saved profiles",
+                draft.id
+            ));
+        }
+        let engine = match draft.cli.trim().to_ascii_lowercase().as_str() {
+            "" | "codex" => Engine::Codex,
+            "claude" => Engine::Claude,
+            other => {
+                return Err(format!(
+                    "cli must be \"codex\" or \"claude\" for official login, got {other:?}"
+                ));
             }
-            Err(e) => Some(e.to_string()),
         };
-        Ok(LaunchOut {
-            runtime_id: launch.runtime_id,
-            script_path: launch.script_path.to_string_lossy().into_owned(),
-            warning,
+        let profile = launcher::official_login_draft(&draft.id, engine, &draft.model);
+        run_official_login_background(&store, &profile, use_proxy)
+    })
+    .await
+}
+
+/// Check whether a saved profile or unsaved editor draft has an active
+/// official subscription login stored in its isolated home.
+#[tauri::command]
+pub async fn get_official_login_status(
+    id: String,
+    cli: String,
+) -> Result<OfficialLoginStatusOut, String> {
+    blocking(move || {
+        let store = ProfileStore::new();
+        let engine = Engine::parse(&cli);
+        let st = agent_switch_core::runtime::official_auth_status(&store, &id, engine);
+        Ok(OfficialLoginStatusOut {
+            logged_in: st.logged_in,
+            mode: st.mode,
         })
     })
     .await
@@ -880,7 +1071,7 @@ pub async fn list_sessions() -> Result<Vec<SessionView>, String> {
                         .map(|d| d.as_secs())
                         .unwrap_or(0),
                     resumable: p.is_some(),
-                    profile_use_proxy: p.map(|p| p.provider.use_proxy).unwrap_or(false),
+                    profile_use_proxy: p.map(|p| p.requires_proxy()).unwrap_or(false),
                     pinned: meta.is_pinned(&s.session_id),
                     title: meta.titles.get(&s.session_id).cloned(),
                     open: activity.get(&s.session_id).is_open(),
@@ -921,10 +1112,16 @@ pub async fn get_server_cache(
                 .as_ref()
                 .and_then(|name| std::env::var(name).ok())
         });
-        Ok(agent_switch_core::usage::fetch_server_cache(
+        let policy = if profile.requires_proxy() {
+            agent_switch_core::http::ProxyPolicy::RequireSettings
+        } else {
+            agent_switch_core::http::ProxyPolicy::Auto
+        };
+        Ok(agent_switch_core::usage::fetch_server_cache_with_policy(
             &profile.provider.base_url,
             key.as_deref(),
             profile.provider.ca_cert.as_deref(),
+            policy,
         ))
     })
     .await
@@ -1120,11 +1317,18 @@ pub async fn get_settings() -> Result<SettingsOut, String> {
 /// Persist the global launch settings (atomic write in core).
 #[tauri::command]
 pub async fn save_settings(s: SettingsIn) -> Result<(), String> {
+    let terminal = s
+        .terminal
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim()
+        .to_string();
     let settings = Settings {
         dangerous_mode: s.dangerous_mode,
         proxy_host: s.proxy_host.trim().to_string(),
         proxy_port: s.proxy_port,
-        terminal: s.terminal.trim().to_string(),
+        terminal,
         pool_dir: s.pool_dir.trim().to_string(),
     };
     settings.save().map_err(|e| e.to_string())?;

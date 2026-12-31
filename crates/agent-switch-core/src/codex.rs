@@ -59,6 +59,10 @@ pub struct CatalogModel {
     pub multi_agent_reasoning_effort: Option<String>,
     #[serde(default)]
     pub multi_agent_version: Option<String>,
+    #[serde(default)]
+    pub visibility: Option<String>,
+    #[serde(default)]
+    pub priority: Option<i32>,
 }
 
 /// The CLI's raw model catalog, read once per process from
@@ -87,6 +91,11 @@ fn load_cli_catalog() -> Option<Vec<CatalogModel>> {
         .env("CODEX_HOME", &home)
         .args(["debug", "models"]);
     let output = crate::cli_health::output(command, Duration::from_secs(30)).ok()?;
+    parse_debug_models_json(&output)
+}
+
+/// Parse the JSON payload printed by `codex debug models`.
+fn parse_debug_models_json(output: &str) -> Option<Vec<CatalogModel>> {
     let start = output.find('{')?;
     let value: serde_json::Value = serde_json::from_str(&output[start..]).ok()?;
     let models = value.get("models")?.as_array()?;
@@ -99,6 +108,87 @@ fn load_cli_catalog() -> Option<Vec<CatalogModel>> {
     } else {
         Some(parsed)
     }
+}
+
+/// Extract visible, non-internal model slugs from a Codex catalog in priority
+/// order (lowest `priority` first), deduplicated.
+pub fn visible_catalog_slugs(models: &[CatalogModel]) -> Vec<String> {
+    let mut ranked: Vec<(i32, usize, &str)> = models
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| {
+            let slug = m.slug.trim();
+            if slug.is_empty() || slug.starts_with("codex-auto-") {
+                return false;
+            }
+            !m.visibility
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case("hide"))
+        })
+        .map(|(idx, m)| (m.priority.unwrap_or(i32::MAX), idx, m.slug.trim()))
+        .collect();
+    ranked.sort_by_key(|(prio, idx, _)| (*prio, *idx));
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(ranked.len());
+    for (_, _, slug) in ranked {
+        if seen.insert(slug) {
+            out.push(slug.to_string());
+        }
+    }
+    out
+}
+
+/// Load official Codex models using a clean, catalog-free temporary `CODEX_HOME`
+/// seeded ONLY with `auth.json` (so the profile's own `model-catalog.json`
+/// override never hides upstream/built-in models) and routed through the
+/// configured proxy. Falls back to the installed CLI's built-in catalog when
+/// the live account query yields nothing.
+pub fn official_models_for_home(
+    codex_home: Option<&Path>,
+    settings: &crate::settings::Settings,
+) -> (Vec<String>, bool) {
+    if cfg!(test) {
+        return (Vec::new(), false);
+    }
+    if let Some(home) = codex_home {
+        let auth_src = home.join("auth.json");
+        if auth_src.is_file() {
+            if let Ok(binary) = crate::cli_manager::binary_for(crate::engine::Engine::Codex, None) {
+                let temp = std::env::temp_dir().join(format!(
+                    "as-codex-models-{}-{}",
+                    std::process::id(),
+                    uuid::Uuid::new_v4()
+                ));
+                if std::fs::create_dir_all(&temp).is_ok() {
+                    let copied = std::fs::copy(&auth_src, temp.join("auth.json")).is_ok();
+                    let fetched = if copied {
+                        let mut command = crate::cli_health::command(&binary);
+                        command
+                            .env("CODEX_HOME", &temp)
+                            .args(["debug", "models"]);
+                        for (k, v) in crate::launcher::proxy_env_pairs(settings) {
+                            command.env(k, v);
+                        }
+                        crate::cli_health::output(command, Duration::from_secs(30))
+                            .ok()
+                            .and_then(|out| parse_debug_models_json(&out))
+                            .map(|models| visible_catalog_slugs(&models))
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    let _ = std::fs::remove_dir_all(&temp);
+                    if !fetched.is_empty() {
+                        return (fetched, true);
+                    }
+                }
+            }
+        }
+    }
+    let fallback = cli_catalog()
+        .map(visible_catalog_slugs)
+        .unwrap_or_default();
+    (fallback, false)
 }
 
 /// The CLI's entry for `model`, matched case-insensitively.
@@ -828,5 +918,22 @@ trust_level = "trusted"
             assert!(e["base_instructions"].as_str().unwrap().len() > 1000);
             assert_eq!(e["web_search_tool_type"], "text");
         }
+    }
+
+    #[test]
+    fn visible_catalog_slugs_filters_hidden_and_sorts_by_priority() {
+        let raw = r#"{"models":[
+            {"slug":"gpt-6-sol","visibility":"list","priority":7},
+            {"slug":"codex-auto-review","visibility":"list","priority":1},
+            {"slug":"gpt-daybreak-hidden","visibility":"hide","priority":2},
+            {"slug":"gpt-6.3-astra","visibility":"list","priority":1},
+            {"slug":"gpt-6.2-sol","visibility":"list","priority":2},
+            {"slug":"gpt-6.3-astra","visibility":"list","priority":9}
+        ]}"#;
+        let parsed = parse_debug_models_json(raw).unwrap();
+        assert_eq!(
+            visible_catalog_slugs(&parsed),
+            vec!["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-sol"]
+        );
     }
 }

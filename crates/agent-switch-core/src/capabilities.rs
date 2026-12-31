@@ -361,6 +361,7 @@ pub struct ProbeInput<'a> {
     pub official: bool,
     pub ca_cert: Option<&'a str>,
     pub server_max_len: Option<u32>,
+    pub proxy_policy: crate::http::ProxyPolicy,
 }
 
 /// Detect capabilities. `probe` false = catalog + server metadata only (no
@@ -491,7 +492,7 @@ fn codex_effort_request(
 }
 
 fn post_json(input: &ProbeInput<'_>, url: &str, body: &str) -> Result<(u16, String)> {
-    let (agent, _proxy) = crate::http::client_for_ca(url, input.ca_cert);
+    let (agent, _proxy) = crate::http::client_for_policy(url, input.ca_cert, input.proxy_policy)?;
     let mut request = agent
         .post(url)
         .set("content-type", "application/json")
@@ -775,6 +776,7 @@ mod tests {
             official: true,
             ca_cert: None,
             server_max_len: None,
+            proxy_policy: crate::http::ProxyPolicy::Auto,
         };
         let caps = detect(&input, true).unwrap();
         assert_eq!(caps.recommended_effort.as_deref(), Some("max"));

@@ -22,6 +22,8 @@ pub fn run() {
             commands::detect_capabilities,
             commands::launch_profile,
             commands::login_profile,
+            commands::login_draft,
+            commands::get_official_login_status,
             commands::list_sessions,
             commands::list_session_usage,
             commands::get_server_cache,

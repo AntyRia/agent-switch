@@ -113,32 +113,110 @@ pub fn detect_terminals() -> Vec<TerminalInfo> {
     out
 }
 
+/// Strip surrounding whitespace and quotes (e.g. Windows "Copy as path").
+fn clean_terminal_path(raw: &str) -> String {
+    let s = raw.trim();
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        s[1..s.len() - 1].trim().to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+/// Resolve a macOS `.app` bundle directory to its executable inside
+/// `Contents/MacOS/` when the user picked the `.app` from the file dialog.
+#[cfg(target_os = "macos")]
+fn resolve_macos_bundle_binary(path: &Path, recipe: &str) -> String {
+    if !path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+    {
+        return path.to_string_lossy().into_owned();
+    }
+    let macos_dir = path.join("Contents/MacOS");
+    let candidates_in_bundle: &[&str] = match recipe {
+        "terminal" => &["Terminal"],
+        "iterm2" => &["iTerm2", "iTerm"],
+        "alacritty" => &["alacritty", "Alacritty"],
+        "kitty" => &["kitty", "Kitty"],
+        "wezterm" => &["wezterm", "wezterm-gui", "WezTerm"],
+        "ghostty" => &["ghostty", "Ghostty"],
+        _ => &[],
+    };
+    for name in candidates_in_bundle {
+        let bin = macos_dir.join(name);
+        if bin.is_file() {
+            return bin.to_string_lossy().into_owned();
+        }
+    }
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+        let bin = macos_dir.join(stem);
+        if bin.is_file() {
+            return bin.to_string_lossy().into_owned();
+        }
+    }
+    path.to_string_lossy().into_owned()
+}
+
 /// Match a user-configured terminal path against the known recipes by
-/// file name (extension- and, on Windows, case-insensitive).
+/// file name (extension- and, on Windows/macOS, case-insensitive).
+/// Handles common real-world executable names (`pwsh.exe`,
+/// `WindowsTerminal.exe`, `wezterm-gui.exe`, `ConEmu64.exe`, `git-bash.exe`,
+/// `mintty.exe`, `Ghostty.app`, etc.) and macOS `.app` bundles.
 pub fn resolve_custom(path: &str) -> Option<TerminalInfo> {
-    let p = Path::new(path);
+    let cleaned = clean_terminal_path(path);
+    if cleaned.is_empty() {
+        return None;
+    }
+    let p = Path::new(&cleaned);
     let file_name = p.file_name()?.to_str()?.to_string();
     let lower = if cfg!(windows) || cfg!(target_os = "macos") {
         file_name.to_ascii_lowercase()
     } else {
         file_name.clone()
     };
-    let mut stem = match p.extension().and_then(|e| e.to_str()) {
+    let stem = match p.extension().and_then(|e| e.to_str()) {
         Some(ext) if lower.ends_with(&format!(".{}", ext.to_ascii_lowercase())) => {
             lower[..lower.len() - ext.len() - 1].to_string()
         }
         _ => lower,
     };
-    if cfg!(target_os = "macos") && stem == "iterm" {
-        stem = "iterm2".into();
-    }
-    let (bin, label) = candidates().into_iter().find(|(b, _)| {
-        *b == stem || (cfg!(target_os = "macos") && b.eq_ignore_ascii_case(&stem))
-    })?;
+
+    let matched: Option<(&str, &str)> = match stem.as_str() {
+        "wt" | "windowsterminal" if cfg!(windows) => Some(("wt", "Windows Terminal")),
+        "pwsh" if cfg!(windows) => Some(("pwsh", "PowerShell 7")),
+        "powershell" if cfg!(windows) => Some(("powershell", "Windows PowerShell")),
+        "cmd" if cfg!(windows) => Some(("cmd", "Command Prompt")),
+        "wezterm" | "wezterm-gui" => Some(("wezterm", "WezTerm")),
+        "alacritty" => Some(("alacritty", "Alacritty")),
+        "kitty" => Some(("kitty", "Kitty")),
+        "ghostty" => Some(("ghostty", "Ghostty")),
+        "conemu" | "conemu64" | "conemuc" | "conemuc64" if cfg!(windows) => {
+            Some(("conemu", "ConEmu"))
+        }
+        "git-bash" if cfg!(windows) => Some(("git-bash", "Git Bash")),
+        "mintty" if cfg!(windows) => Some(("mintty", "Mintty")),
+        "tabby" if cfg!(windows) => Some(("tabby", "Tabby")),
+        "terminal" if cfg!(target_os = "macos") => Some(("terminal", "Terminal")),
+        "iterm" | "iterm2" if cfg!(target_os = "macos") => Some(("iterm2", "iTerm2")),
+        _ => candidates().into_iter().find(|(b, _)| {
+            *b == stem || (cfg!(target_os = "macos") && b.eq_ignore_ascii_case(&stem))
+        }),
+    };
+
+    let (bin, label) = matched?;
+    #[cfg(target_os = "macos")]
+    let resolved_path = resolve_macos_bundle_binary(p, bin);
+    #[cfg(not(target_os = "macos"))]
+    let resolved_path = cleaned;
+
     Some(TerminalInfo {
         label: label.to_string(),
         bin: bin.to_string(),
-        path: path.to_string(),
+        path: resolved_path,
     })
 }
 
@@ -157,24 +235,30 @@ pub fn open_in_terminal(
 ) -> Result<TerminalOutcome> {
     // Candidate order: the pinned terminal first (when it matches a known
     // recipe), then the auto-detect list.
-    let custom = custom_terminal.trim();
+    let custom = clean_terminal_path(custom_terminal);
     let pinned: Option<TerminalInfo> = if custom.is_empty() {
         None
     } else {
-        resolve_custom(custom)
+        resolve_custom(&custom)
     };
     let mut candidates: Vec<TerminalInfo> = Vec::new();
     if let Some(t) = &pinned {
         candidates.push(t.clone());
     }
     for t in detect_terminals() {
-        if !candidates.iter().any(|c| c.bin == t.bin) {
+        if !candidates
+            .iter()
+            .any(|c| c.bin == t.bin && c.path.eq_ignore_ascii_case(&t.path))
+        {
             candidates.push(t);
         }
     }
 
     for (i, info) in candidates.iter().enumerate() {
-        let fallback = pinned.is_some() && i != 0;
+        // Any non-empty custom terminal that wasn't matched OR failed to
+        // start must report `used_fallback = true` so the user is never
+        // left wondering why their custom path was ignored.
+        let fallback = !custom.is_empty() && (pinned.is_none() || i != 0);
         match spawn(info, script, workspace, env) {
             Ok(()) => {
                 return Ok(TerminalOutcome {
@@ -252,26 +336,48 @@ fn spawn(
                 a.extend(ps.iter().cloned());
                 a
             }
-            // `program` is already powershell.exe — pass only its flags, not a second "powershell".
-            "powershell" => ps[1..].to_vec(),
+            // `program` is already powershell.exe or pwsh.exe — pass only its
+            // flags, not a second "powershell".
+            "powershell" | "pwsh" => ps[1..].to_vec(),
             "cmd" => {
                 let mut a = vec!["/C".to_string(), "start".to_string(), String::new()];
                 a.extend(ps.iter().cloned());
                 a
             }
             "wezterm" => {
-                let mut a = vec![
-                    "cli".to_string(),
-                    "start".to_string(),
-                    "--cwd".into(),
-                    ws.clone(),
-                ];
+                // `wezterm start` works both when WezTerm is closed and when
+                // already running (unlike `wezterm cli start` which fails
+                // without an existing mux server).
+                let mut a = vec!["start".to_string(), "--cwd".into(), ws.clone()];
                 a.push("--".into());
                 a.extend(ps.iter().cloned());
                 a
             }
             "conemu" => {
                 let mut a = vec!["-ExecFromCommandLine".to_string()];
+                a.extend(ps.iter().cloned());
+                a
+            }
+            "git-bash" => {
+                let mut a = vec![format!("--cd={ws}"), "-c".to_string()];
+                a.push(format!(
+                    "powershell.exe -NoProfile -NoExit -ExecutionPolicy Bypass -File '{}'",
+                    sh_quote(&script)
+                ));
+                a
+            }
+            "mintty" => {
+                let mut a = vec!["--dir".to_string(), ws.clone(), "-e".to_string()];
+                a.extend(ps.iter().cloned());
+                a
+            }
+            "tabby" => {
+                let mut a = vec!["run".to_string()];
+                a.extend(ps.iter().cloned());
+                a
+            }
+            "ghostty" => {
+                let mut a = vec![format!("--working-directory={ws}"), "-e".to_string()];
                 a.extend(ps.iter().cloned());
                 a
             }
@@ -291,8 +397,14 @@ fn spawn(
         for a in &args {
             cmd.arg(a);
         }
-        if recipe == "powershell" || recipe == "conemu" {
+        if matches!(recipe.as_str(), "powershell" | "pwsh" | "conemu" | "tabby") {
             cmd.current_dir(&ws);
+        }
+        #[cfg(windows)]
+        if matches!(recipe.as_str(), "powershell" | "pwsh" | "cmd") {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+            cmd.creation_flags(CREATE_NEW_CONSOLE);
         }
         cmd.env_clear();
         cmd.envs(pairs);
@@ -429,11 +541,19 @@ fn spawn(
             }
             "wezterm" => {
                 let mut c = std::process::Command::new(&program);
-                c.arg("cli")
-                    .arg("start")
+                c.arg("start")
                     .arg("--cwd")
                     .arg(&ws)
                     .arg("--")
+                    .arg("sh")
+                    .arg("-c")
+                    .arg(&shell_cmd);
+                c
+            }
+            "ghostty" => {
+                let mut c = std::process::Command::new(&program);
+                c.arg(format!("--working-directory={ws}"))
+                    .arg("-e")
                     .arg("sh")
                     .arg("-c")
                     .arg(&shell_cmd);
@@ -573,6 +693,33 @@ mod tests {
             }
         );
         assert!(resolve_custom("/no/such/thing-xyz").is_none());
+        // Pasted quotes from Windows "Copy as path" are stripped cleanly.
+        assert_eq!(
+            resolve_custom(&format!("\"{stem}\"")).map(|i| i.bin),
+            resolve_custom(stem).map(|i| i.bin)
+        );
+        // Common real-world executable names that previously fell back silently.
+        if cfg!(windows) {
+            assert_eq!(
+                resolve_custom(r"C:\Program Files\PowerShell\7\pwsh.exe").map(|i| i.bin),
+                Some("pwsh".to_string())
+            );
+            assert_eq!(
+                resolve_custom(
+                    r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\WindowsTerminal.exe"
+                )
+                .map(|i| i.bin),
+                Some("wt".to_string())
+            );
+            assert_eq!(
+                resolve_custom(r"C:\Program Files\WezTerm\wezterm-gui.exe").map(|i| i.bin),
+                Some("wezterm".to_string())
+            );
+            assert_eq!(
+                resolve_custom(r"C:\Program Files\Git\git-bash.exe").map(|i| i.bin),
+                Some("git-bash".to_string())
+            );
+        }
     }
 
     #[test]

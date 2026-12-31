@@ -248,6 +248,46 @@ fn attach_proxy(builder: ureq::AgentBuilder, proxy: Option<String>) -> ureq::Age
     }
 }
 
+/// Controls how app-side HTTP requests (model fetch, connection test,
+/// capability probes, background model sync) route through a proxy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProxyPolicy {
+    /// Existing default: Settings proxy, then env/system proxy, else direct.
+    #[default]
+    Auto,
+    /// Strictly require the global proxy configured in `settings.toml` and
+    /// route non-loopback requests through it. Fails if unset.
+    RequireSettings,
+    /// Bypass Settings, env, and system proxies (direct connection only).
+    Direct,
+}
+
+/// Resolve an HTTP client + active proxy URL according to `policy`.
+pub(crate) fn client_for_policy(
+    url: &str,
+    ca_cert: Option<&str>,
+    policy: ProxyPolicy,
+) -> crate::error::Result<(ureq::Agent, Option<String>)> {
+    let direct_host = url_host(url).is_some_and(|h| is_direct_host(&h));
+    let proxy = match policy {
+        ProxyPolicy::Auto => proxy_for(url),
+        ProxyPolicy::Direct => None,
+        ProxyPolicy::RequireSettings => {
+            let configured = Settings::load().proxy_url().ok_or_else(|| {
+                crate::error::Error::Other(
+                    "proxy not configured — set the proxy host and port in settings first".into(),
+                )
+            })?;
+            if direct_host {
+                None
+            } else {
+                Some(configured)
+            }
+        }
+    };
+    Ok((client_with_proxy_and_ca(proxy.clone(), ca_cert), proxy))
+}
+
 /// Like [`client_for`], but additionally trusts the certificates in the
 /// profile's `ca_cert` PEM bundle — the app-side probes (connection test,
 /// model-list fetch) must validate a self-hosted endpoint the same way the
@@ -257,10 +297,9 @@ fn attach_proxy(builder: ureq::AgentBuilder, proxy: Option<String>) -> ureq::Age
 /// has no business reaching public endpoints through this client. A missing
 /// or unparsable file falls back to the default roots (the probe then fails
 /// with a certificate error, which is the honest answer).
-pub(crate) fn client_for_ca(url: &str, ca_cert: Option<&str>) -> (ureq::Agent, Option<String>) {
-    let proxy = proxy_for(url);
+fn client_with_proxy_and_ca(proxy: Option<String>, ca_cert: Option<&str>) -> ureq::Agent {
     let Some(ca) = ca_cert.map(str::trim).filter(|c| !c.is_empty()) else {
-        return (proxy_agent(proxy.clone()), proxy);
+        return proxy_agent(proxy);
     };
     let ca_path = PathBuf::from(ca);
     let meta = std::fs::metadata(&ca_path).ok();
@@ -272,22 +311,22 @@ pub(crate) fn client_for_ca(url: &str, ca_cert: Option<&str>) -> (ureq::Agent, O
     };
     if let Ok(cache) = agent_cache().lock() {
         if let Some(agent) = cache.get(&key) {
-            return (agent.clone(), proxy);
+            return agent.clone();
         }
     }
     match tls_config_with_ca(&ca_path) {
         Ok(cfg) => {
             let agent =
-                attach_proxy(ureq::AgentBuilder::new().tls_config(cfg), proxy.clone()).build();
+                attach_proxy(ureq::AgentBuilder::new().tls_config(cfg), proxy).build();
             if let Ok(mut cache) = agent_cache().lock() {
                 if cache.len() >= 16 {
                     cache.clear();
                 }
                 cache.insert(key, agent.clone());
             }
-            (agent, proxy)
+            agent
         }
-        Err(_) => (proxy_agent(proxy.clone()), proxy),
+        Err(_) => proxy_agent(proxy),
     }
 }
 
@@ -585,5 +624,39 @@ mod tests {
         });
         assert!(matches!(res, Err(ureq::Error::Transport(_))));
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn proxy_policy_enforces_settings_or_direct() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "as-http-policy-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("AGENT_SWITCH_HOME", &dir);
+
+        // No settings proxy: RequireSettings must error, Direct succeeds with None.
+        assert!(client_for_policy("https://api.openai.com/v1/models", None, ProxyPolicy::RequireSettings).is_err());
+        let (_, direct_proxy) =
+            client_for_policy("https://api.openai.com/v1/models", None, ProxyPolicy::Direct).unwrap();
+        assert_eq!(direct_proxy, None);
+
+        // With settings proxy: RequireSettings uses it, Direct still bypasses it.
+        std::fs::write(
+            dir.join("settings.toml"),
+            "proxy_host = \"127.0.0.1\"\nproxy_port = 7897\n",
+        )
+        .unwrap();
+        let (_, req_proxy) =
+            client_for_policy("https://api.openai.com/v1/models", None, ProxyPolicy::RequireSettings).unwrap();
+        assert_eq!(req_proxy.as_deref(), Some("http://127.0.0.1:7897"));
+        let (_, direct_proxy2) =
+            client_for_policy("https://api.openai.com/v1/models", None, ProxyPolicy::Direct).unwrap();
+        assert_eq!(direct_proxy2, None);
+
+        std::env::remove_var("AGENT_SWITCH_HOME");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

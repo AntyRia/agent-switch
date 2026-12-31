@@ -540,6 +540,144 @@ pub fn prepare_home_for_launch(
     })
 }
 
+/// Official subscription-login status detected in a profile's isolated home.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OfficialAuthStatus {
+    pub logged_in: bool,
+    /// e.g. `"chatgpt"`, `"oauth"`, `"api_key"`.
+    pub mode: Option<String>,
+}
+
+/// Resolve the isolated engine home path (`.codex` or `.claude`) for a profile
+/// id without creating any directories. Prefers the compact runtime dir, then
+/// falls back to the legacy full-id runtime dir if it exists on disk.
+pub fn profile_home_path(store: &ProfileStore, profile_id: &str, engine: Engine) -> PathBuf {
+    let base = store.runtime_dir();
+    let compact = base
+        .join(compact_home_name(profile_id))
+        .join(engine.home_dir_name());
+    if compact.exists() {
+        return compact;
+    }
+    let legacy = base.join(profile_id).join(engine.home_dir_name());
+    if legacy.exists() {
+        return legacy;
+    }
+    compact
+}
+
+/// Inspect a profile's isolated home to determine whether an official
+/// subscription login (or saved CLI credential) is present.
+pub fn official_auth_status(
+    store: &ProfileStore,
+    profile_id: &str,
+    engine: Engine,
+) -> OfficialAuthStatus {
+    let id = profile_id.trim();
+    if id.is_empty() {
+        return OfficialAuthStatus::default();
+    }
+    let home = profile_home_path(store, id, engine);
+    official_auth_status_in_home(&home, engine)
+}
+
+/// Inspect an engine home directory (`.codex` or `.claude`) for saved official
+/// login credentials.
+pub fn official_auth_status_in_home(home: &Path, engine: Engine) -> OfficialAuthStatus {
+    match engine {
+        Engine::Codex => codex_auth_status_in_home(home),
+        Engine::Claude => claude_auth_status_in_home(home),
+    }
+}
+
+fn non_empty_str(v: Option<&serde_json::Value>) -> Option<&str> {
+    v.and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn codex_auth_status_in_home(home: &Path) -> OfficialAuthStatus {
+    let path = home.join("auth.json");
+    let Ok(raw) = fs::read_to_string(path) else {
+        return OfficialAuthStatus::default();
+    };
+    let Ok(doc) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return OfficialAuthStatus::default();
+    };
+    if let Some(tokens) = doc.get("tokens").and_then(|v| v.as_object()) {
+        let has_token = non_empty_str(tokens.get("access_token")).is_some()
+            || non_empty_str(tokens.get("refresh_token")).is_some()
+            || non_empty_str(tokens.get("id_token")).is_some();
+        if has_token {
+            let mode = non_empty_str(doc.get("auth_mode"))
+                .unwrap_or("chatgpt")
+                .to_string();
+            return OfficialAuthStatus {
+                logged_in: true,
+                mode: Some(mode),
+            };
+        }
+    }
+    if non_empty_str(doc.get("OPENAI_API_KEY")).is_some() {
+        return OfficialAuthStatus {
+            logged_in: true,
+            mode: Some("api_key".to_string()),
+        };
+    }
+    OfficialAuthStatus::default()
+}
+
+fn claude_auth_status_in_home(home: &Path) -> OfficialAuthStatus {
+    if let Ok(raw) = fs::read_to_string(home.join(".credentials.json")) {
+        if let Ok(doc) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(oauth) = doc.get("claudeAiOauth").and_then(|v| v.as_object()) {
+                if non_empty_str(oauth.get("accessToken")).is_some()
+                    || non_empty_str(oauth.get("refreshToken")).is_some()
+                {
+                    return OfficialAuthStatus {
+                        logged_in: true,
+                        mode: Some("oauth".to_string()),
+                    };
+                }
+            }
+            if non_empty_str(doc.get("apiKey")).is_some() {
+                return OfficialAuthStatus {
+                    logged_in: true,
+                    mode: Some("api_key".to_string()),
+                };
+            }
+        }
+    }
+    // Claude Code also records `oauthAccount` inside `.claude.json` (especially
+    // on macOS when the token itself is stored in the OS keychain).
+    if let Ok(raw) = fs::read_to_string(home.join(".claude.json")) {
+        if let Ok(doc) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(acct) = doc.get("oauthAccount").and_then(|v| v.as_object()) {
+                if non_empty_str(acct.get("accountUuid")).is_some()
+                    || non_empty_str(acct.get("emailAddress")).is_some()
+                    || non_empty_str(acct.get("organizationUuid")).is_some()
+                {
+                    return OfficialAuthStatus {
+                        logged_in: true,
+                        mode: Some("oauth".to_string()),
+                    };
+                }
+            }
+        }
+    }
+    OfficialAuthStatus::default()
+}
+
+/// Extract the Claude OAuth access token from `<home>/.credentials.json`, if
+/// present (used for optional official model listing).
+pub fn claude_oauth_access_token(store: &ProfileStore, profile_id: &str) -> Option<String> {
+    let home = profile_home_path(store, profile_id, Engine::Claude);
+    let raw = fs::read_to_string(home.join(".credentials.json")).ok()?;
+    let doc: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let oauth = doc.get("claudeAiOauth")?.as_object()?;
+    non_empty_str(oauth.get("accessToken")).map(str::to_string)
+}
+
 /// Get (creating if needed) the profile's persistent isolated home.
 pub fn create_runtime(
     store: &ProfileStore,
@@ -1416,6 +1554,64 @@ mod tests {
         assert!(!dir
             .join(".codex/packages/app-server-daemon/current")
             .exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn official_auth_status_detects_codex_and_claude_logins() {
+        let dir = std::env::temp_dir().join(format!(
+            "as-auth-status-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let codex_home = dir.join(".codex");
+        let claude_home = dir.join(".claude");
+        fs::create_dir_all(&codex_home).unwrap();
+        fs::create_dir_all(&claude_home).unwrap();
+
+        // Empty homes are logged out.
+        assert!(!official_auth_status_in_home(&codex_home, Engine::Codex).logged_in);
+        assert!(!official_auth_status_in_home(&claude_home, Engine::Claude).logged_in);
+
+        // Codex ChatGPT OAuth tokens.
+        fs::write(
+            codex_home.join("auth.json"),
+            r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"access_token":"tok","refresh_token":"ref"}}"#,
+        )
+        .unwrap();
+        let st = official_auth_status_in_home(&codex_home, Engine::Codex);
+        assert!(st.logged_in);
+        assert_eq!(st.mode.as_deref(), Some("chatgpt"));
+
+        // Empty tokens object counts as logged out.
+        fs::write(
+            codex_home.join("auth.json"),
+            r#"{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{}}"#,
+        )
+        .unwrap();
+        assert!(!official_auth_status_in_home(&codex_home, Engine::Codex).logged_in);
+
+        // Claude `.claude.json` with oauthAccount (e.g. macOS keychain flow).
+        fs::write(
+            claude_home.join(".claude.json"),
+            r#"{"hasCompletedOnboarding":true,"oauthAccount":{"accountUuid":"acc-123"}}"#,
+        )
+        .unwrap();
+        let cst = official_auth_status_in_home(&claude_home, Engine::Claude);
+        assert!(cst.logged_in);
+        assert_eq!(cst.mode.as_deref(), Some("oauth"));
+
+        // Claude `.credentials.json` OAuth tokens.
+        fs::remove_file(claude_home.join(".claude.json")).unwrap();
+        fs::write(
+            claude_home.join(".credentials.json"),
+            r#"{"claudeAiOauth":{"accessToken":"cl-tok"}}"#,
+        )
+        .unwrap();
+        let cst2 = official_auth_status_in_home(&claude_home, Engine::Claude);
+        assert!(cst2.logged_in);
+        assert_eq!(cst2.mode.as_deref(), Some("oauth"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

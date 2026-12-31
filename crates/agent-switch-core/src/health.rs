@@ -1,5 +1,7 @@
 use crate::engine::Engine;
 use crate::error::Result;
+use crate::profile_store::ProfileStore;
+use crate::settings::Settings;
 
 /// Result of a provider health check.
 pub struct TestResult {
@@ -7,6 +9,54 @@ pub struct TestResult {
     pub status: u16,
     pub model_count: Option<u32>,
     pub message: String,
+}
+
+/// Health check for a keyless `official` subscription provider: verifies that
+/// the mandatory global proxy is configured and checks whether the profile's
+/// isolated home holds an active official login.
+pub fn test_official_subscription(
+    store: &ProfileStore,
+    profile_id: Option<&str>,
+    engine: Engine,
+    settings: &Settings,
+) -> TestResult {
+    let Some(proxy) = settings.proxy_url() else {
+        return TestResult {
+            ok: false,
+            status: 0,
+            model_count: None,
+            message: "official direct providers require a global proxy — configure proxy host and port in Settings first".to_string(),
+        };
+    };
+    let Some(id) = profile_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return TestResult {
+            ok: true,
+            status: 0,
+            model_count: None,
+            message: format!("proxy ready ({proxy}) — run Log in (official account) to sign in"),
+        };
+    };
+    let auth = crate::runtime::official_auth_status(store, id, engine);
+    if auth.logged_in {
+        let mode = auth
+            .mode
+            .as_deref()
+            .map(|m| format!(" ({m})"))
+            .unwrap_or_default();
+        TestResult {
+            ok: true,
+            status: 0,
+            model_count: None,
+            message: format!("official account signed in{mode} · proxy {proxy}"),
+        }
+    } else {
+        TestResult {
+            ok: false,
+            status: 0,
+            model_count: None,
+            message: "not signed in — click Log in (official account) first, or provide an API key".to_string(),
+        }
+    }
 }
 
 /// Health-check the given fields for the given engine: the codex engine
@@ -28,6 +78,29 @@ pub fn test_engine(
     official: bool,
     ca_cert: Option<&str>,
 ) -> Result<TestResult> {
+    test_engine_with_policy(
+        engine,
+        base_url,
+        api_key,
+        model,
+        auth_mode,
+        official,
+        ca_cert,
+        crate::http::ProxyPolicy::Auto,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn test_engine_with_policy(
+    engine: Engine,
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    auth_mode: Option<&str>,
+    official: bool,
+    ca_cert: Option<&str>,
+    policy: crate::http::ProxyPolicy,
+) -> Result<TestResult> {
     if official && api_key.trim().is_empty() {
         return Ok(TestResult {
             ok: true,
@@ -37,13 +110,14 @@ pub fn test_engine(
         });
     }
     match engine {
-        Engine::Codex => test_connection(base_url, api_key, ca_cert),
-        Engine::Claude => test_anthropic(
+        Engine::Codex => test_connection_with_policy(base_url, api_key, ca_cert, policy),
+        Engine::Claude => test_anthropic_with_policy(
             base_url,
             api_key,
             model,
             if official { Some("api_key") } else { auth_mode },
             ca_cert,
+            policy,
         ),
     }
 }
@@ -79,10 +153,43 @@ pub fn test_anthropic(
     auth_mode: Option<&str>,
     ca_cert: Option<&str>,
 ) -> Result<TestResult> {
+    test_anthropic_with_policy(
+        base_url,
+        api_key,
+        model,
+        auth_mode,
+        ca_cert,
+        crate::http::ProxyPolicy::Auto,
+    )
+}
+
+pub fn test_anthropic_with_policy(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    auth_mode: Option<&str>,
+    ca_cert: Option<&str>,
+    policy: crate::http::ProxyPolicy,
+) -> Result<TestResult> {
     let trimmed = model.trim();
     let (model, auto) = if trimmed.is_empty() {
-        match crate::models::fetch_models(Engine::Claude, base_url, api_key, auth_mode, ca_cert) {
+        match crate::models::fetch_models_with_policy(
+            Engine::Claude,
+            base_url,
+            api_key,
+            auth_mode,
+            ca_cert,
+            policy,
+        ) {
             Ok(list) if !list.models.is_empty() => (list.models[0].clone(), true),
+            Ok(list) if !list.ok && list.message.contains("proxy") => {
+                return Ok(TestResult {
+                    ok: false,
+                    status: 0,
+                    model_count: None,
+                    message: list.message,
+                });
+            }
             _ => {
                 return Ok(TestResult {
                     ok: false,
@@ -103,9 +210,17 @@ pub fn test_anthropic(
         "messages": [{ "role": "user", "content": "ping" }],
     })
     .to_string();
-    // Same route as the launched CLI (see crate::http::proxy_for); the 1-
-    // token request retries once on a transport-level failure.
-    let (agent, proxy) = crate::http::client_for_ca(&url, ca_cert);
+    let (agent, proxy) = match crate::http::client_for_policy(&url, ca_cert, policy) {
+        Ok(pair) => pair,
+        Err(e) => {
+            return Ok(TestResult {
+                ok: false,
+                status: 0,
+                model_count: None,
+                message: e.to_string(),
+            });
+        }
+    };
     let attempt = || {
         let mut request = agent
             .post(&url)
@@ -158,8 +273,27 @@ pub fn test_anthropic(
 /// retry on a transport-level failure, through the same proxy as the
 /// launched CLI — see [`crate::http::proxy_for`]).
 pub fn test_connection(base_url: &str, api_key: &str, ca_cert: Option<&str>) -> Result<TestResult> {
+    test_connection_with_policy(base_url, api_key, ca_cert, crate::http::ProxyPolicy::Auto)
+}
+
+pub fn test_connection_with_policy(
+    base_url: &str,
+    api_key: &str,
+    ca_cert: Option<&str>,
+    policy: crate::http::ProxyPolicy,
+) -> Result<TestResult> {
     let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let (agent, proxy) = crate::http::client_for_ca(&url, ca_cert);
+    let (agent, proxy) = match crate::http::client_for_policy(&url, ca_cert, policy) {
+        Ok(pair) => pair,
+        Err(e) => {
+            return Ok(TestResult {
+                ok: false,
+                status: 0,
+                model_count: None,
+                message: e.to_string(),
+            });
+        }
+    };
     let attempt = || {
         agent
             .get(&url)

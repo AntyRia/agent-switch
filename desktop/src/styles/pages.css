@@ -182,6 +182,38 @@
   flex-shrink: 0;
 }
 
+.card-auth-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.card-proxy-setup-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 0.14s ease;
+}
+
+.card-proxy-setup-btn:hover {
+  opacity: 0.85;
+}
+
+.icon-btn.ok {
+  color: var(--ok);
+  border-color: var(--ok-border);
+  background: var(--ok-bg);
+}
+
 .card-actions {
   display: flex;
   align-items: center;
@@ -591,8 +623,46 @@
 
 .ed-field.ed-gap,
 .ed-grid.ed-gap,
-.ed-switch-row.ed-gap {
+.ed-switch-row.ed-gap,
+.ed-proxy-banner.ed-gap {
   margin-top: 14px;
+}
+
+.ed-proxy-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 13px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  flex-wrap: wrap;
+}
+
+.ed-proxy-banner.warn {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-text);
+}
+
+.ed-proxy-banner-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 200px;
+}
+
+.ed-proxy-banner-copy svg {
+  flex-shrink: 0;
+  color: var(--warn);
+}
+
+.ed-switch-label-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .ed-switch-row {

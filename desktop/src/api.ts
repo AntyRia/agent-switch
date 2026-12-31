@@ -21,6 +21,8 @@ export interface ProfileView {
   provider_type: string;
   cli: Cli;
   has_api_key: boolean;
+  /** True when an official profile has a valid subscription login in its isolated home. */
+  official_logged_in: boolean;
   /** When true, launches & resumed sessions always use the global proxy. */
   use_proxy: boolean;
 }
@@ -89,6 +91,17 @@ export interface LaunchResult {
   runtime_id: string;
   script_path: string;
   warning: string | null;
+}
+
+export interface OfficialLoginStatus {
+  logged_in: boolean;
+  mode: string | null;
+}
+
+export interface LoginResult {
+  ok: boolean;
+  logged_in: boolean;
+  message: string;
 }
 
 /** One selectable reasoning level with its CLI description. */
@@ -358,6 +371,8 @@ export const api = {
     auth_mode: string | null;
     ca_cert?: string | null;
     provider_type: string;
+    profile_id?: string | null;
+    use_proxy?: boolean | null;
   }): Promise<TestResult> => invoke("test_connection", { t }),
   // JS arg key "m" matches the Rust parameter name. The engine picks the
   // endpoint (codex → GET /models, claude → GET /v1/models).
@@ -369,6 +384,8 @@ export const api = {
     auth_mode: string | null;
     ca_cert?: string | null;
     provider_type: string;
+    profile_id?: string | null;
+    use_proxy?: boolean | null;
   }): Promise<ModelListResult> => invoke("fetch_models", { m }),
   // Pure local recommendation (catalog + optional server max_model_len).
   recommendConfig: (r: {
@@ -388,6 +405,7 @@ export const api = {
     provider_type: string;
     server_max_len?: number | null;
     probe?: boolean;
+    use_proxy?: boolean | null;
   }): Promise<ModelCapabilities> => invoke("detect_capabilities", { c }),
   // useProxy: false = direct connection (no proxy env at all), true = the
   // proxy configured in settings (the backend errors when it is unset).
@@ -397,10 +415,21 @@ export const api = {
     useProxy = false,
   ): Promise<LaunchResult> =>
     invoke("launch_profile", { id, workspace, useProxy }),
-  // Official-account login: opens a terminal in the profile's isolated
-  // home running `codex login` / `claude` (login screen).
-  loginProfile: (id: string, useProxy?: boolean): Promise<LaunchResult> =>
+  // Official-account login: runs silently in the background (opens browser
+  // directly, no terminal window) and returns the final login result.
+  loginProfile: (id: string, useProxy?: boolean): Promise<LoginResult> =>
     invoke("login_profile", { id, useProxy }),
+  // Official-account login for a not-yet-saved editor draft. The draft id
+  // becomes the saved profile id, so the isolated home keeps the login.
+  loginDraft: (
+    draft: { id: string; cli: Cli; model: string },
+    useProxy?: boolean,
+  ): Promise<LoginResult> => invoke("login_draft", { draft, useProxy }),
+  getOfficialLoginStatus: (
+    id: string,
+    cli: Cli,
+  ): Promise<OfficialLoginStatus> =>
+    invoke("get_official_login_status", { id, cli }),
   listSessions: (): Promise<Session[]> => invoke("list_sessions"),
   listSessionUsage: (): Promise<SessionUsage[]> => invoke("list_session_usage"),
   getServerCache: (profile_id: string): Promise<ServerCacheStats> =>

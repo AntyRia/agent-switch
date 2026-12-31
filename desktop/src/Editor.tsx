@@ -4,16 +4,19 @@
 // Legacy provider types (openai-compatible/openai) are mapped to the new
 // relay/vllm categories on load and normalized on save.
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   ChevronRight,
   Eye,
   EyeOff,
   KeyRound,
+  Lock,
   PlugZap,
   RefreshCw,
+  Settings,
   Sparkles,
 } from "lucide-react";
 import {
@@ -32,6 +35,7 @@ interface EditorProps {
    *  (The id is an internal, auto-generated UUID — never shown or edited.) */
   id: string | null;
   onBack: () => void;
+  onGoSettings: () => void;
   /** Called after a successful save; App navigates back + shows toast. */
   onSaved: () => void;
 }
@@ -171,16 +175,26 @@ function EdDisclosure({
   );
 }
 
-export default function Editor({ id, onBack, onSaved }: EditorProps) {
+export default function Editor({ id, onBack, onGoSettings, onSaved }: EditorProps) {
   const { t } = useI18n();
   const editing = id !== null;
-  const [form, setForm] = useState<FormState>(EMPTY_FORM);
+  // Give a new draft its final id up front. A subscription login started
+  // before Save uses this id for the isolated runtime, then Save reuses the
+  // same id, so the credentials stored in that runtime are kept.
+  const [form, setForm] = useState<FormState>(() =>
+    id === null ? { ...EMPTY_FORM, id: crypto.randomUUID() } : EMPTY_FORM,
+  );
   const [loading, setLoading] = useState(editing);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showKey, setShowKey] = useState(false);
   const [test, setTest] = useState<TestState>({ status: "idle" });
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [proxyHost, setProxyHost] = useState("");
+  const [proxyPort, setProxyPort] = useState(0);
+  const [officialLoggedIn, setOfficialLoggedIn] = useState(false);
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginPolling, setLoginPolling] = useState(false);
   // Fetched model list (null = not fetched for the current base_url/cli),
   // plus its status message. When non-empty the model field renders as a
   // <select> listing every fetched model (a datalist would filter by the
@@ -225,6 +239,7 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
     auth_mode: string | null;
     ca_cert: string | null;
     provider_type: string;
+    use_proxy: boolean;
   }): Promise<number | null> {
     if (p.provider_type.trim().toLowerCase() === "official") return null;
     if (!p.base_url.trim()) return null;
@@ -237,6 +252,7 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
         auth_mode: p.auth_mode,
         ca_cert: p.ca_cert,
         provider_type: p.provider_type,
+        use_proxy: p.use_proxy,
       });
       return r.ok ? r.max_model_len : null;
     } catch {
@@ -252,12 +268,13 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
       .getProfile(id)
       .then((p) => {
         if (cancelled) return;
+        const mappedType = mapProviderType(p.provider.type, p.provider.base_url);
         setForm({
           id: p.id,
           name: p.name,
           description: p.description,
           cli: p.cli === "claude" ? "claude" : "codex",
-          provider_type: mapProviderType(p.provider.type, p.provider.base_url),
+          provider_type: mappedType,
           base_url: p.provider.base_url,
           api_key: p.provider.api_key,
           model: p.model.default,
@@ -276,7 +293,7 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
           provider_name: p.codex.provider_name,
           api_key_env: p.provider.api_key_env,
           ca_cert: p.provider.ca_cert ?? "",
-          use_proxy: p.provider.use_proxy ?? false,
+          use_proxy: mappedType === "official" ? true : (p.provider.use_proxy ?? false),
         });
         setLoading(false);
       })
@@ -289,6 +306,55 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
       cancelled = true;
     };
   }, [id]);
+
+  const refreshProxySettings = useCallback(() => {
+    api
+      .getSettings()
+      .then((s) => {
+        setProxyHost(s.proxy_host.trim());
+        setProxyPort(s.proxy_port);
+      })
+      .catch(() => {});
+  }, []);
+
+  const refreshOfficialLoginStatus = useCallback(() => {
+    if (form.provider_type !== "official" || !form.id.trim()) {
+      setOfficialLoggedIn(false);
+      return;
+    }
+    api
+      .getOfficialLoginStatus(form.id.trim(), form.cli)
+      .then((st) => {
+        setOfficialLoggedIn(st.logged_in);
+        if (st.logged_in) {
+          setLoginPolling(false);
+        }
+      })
+      .catch(() => {});
+  }, [form.provider_type, form.id, form.cli]);
+
+  useEffect(() => {
+    refreshProxySettings();
+    refreshOfficialLoginStatus();
+    const onFocus = () => {
+      refreshProxySettings();
+      refreshOfficialLoginStatus();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refreshProxySettings, refreshOfficialLoginStatus]);
+
+  // After opening the login terminal, poll briefly so the status chip turns
+  // green automatically as soon as browser OAuth finishes.
+  useEffect(() => {
+    if (!loginPolling) return;
+    const interval = window.setInterval(refreshOfficialLoginStatus, 2500);
+    const timeout = window.setTimeout(() => setLoginPolling(false), 120_000);
+    return () => {
+      window.clearInterval(interval);
+      window.clearTimeout(timeout);
+    };
+  }, [loginPolling, refreshOfficialLoginStatus]);
 
   // A fetched list is only valid for the base URL + engine it came from.
   useEffect(() => {
@@ -395,6 +461,7 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
           auth_mode: form.cli === "claude" ? form.auth_mode : null,
           ca_cert: form.ca_cert.trim() || null,
           provider_type: form.provider_type,
+          use_proxy: form.use_proxy,
         });
         if (maxLen != null) setServerMaxLen(maxLen);
       }
@@ -409,6 +476,7 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
         provider_type: form.provider_type,
         server_max_len: maxLen,
         probe: true,
+        use_proxy: isOfficial ? true : form.use_proxy,
       });
       setCaps(result);
       setEffortOptions(result.effort_options);
@@ -443,6 +511,10 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
   // populate the datalist and auto-fill the first model when the field is
   // still empty.
   async function runFetchModels() {
+    if (isOfficial && !proxyConfigured) {
+      setModelsMsg({ kind: "fail", text: t("officialProxyRequired") });
+      return;
+    }
     setModelsBusy(true);
     setModelsMsg(null);
     try {
@@ -454,6 +526,8 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
         engine: form.cli,
         auth_mode: form.cli === "claude" ? form.auth_mode : null,
         provider_type: form.provider_type,
+        profile_id: form.id.trim() || null,
+        use_proxy: isOfficial ? true : form.use_proxy,
       });
       if (r.ok && r.models.length > 0) {
         setModels(r.models);
@@ -519,6 +593,8 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
         engine: form.cli,
         auth_mode: form.cli === "claude" ? form.auth_mode : null,
         provider_type: form.provider_type,
+        profile_id: form.id.trim() || null,
+        use_proxy: isOfficial ? true : form.use_proxy,
       });
       setTest(
         r.ok
@@ -529,33 +605,74 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
             }
           : { status: "fail", message: r.message },
       );
+      if (isOfficial) {
+        refreshOfficialLoginStatus();
+      }
     } catch (e) {
       setTest({ status: "fail", message: errorMessage(e) });
     }
   }
 
-  // Official-account login: opens a terminal in the profile's isolated home
-  // (codex login / the claude login screen). The credential stays in that
-  // home; the profile then launches without any key.
+  // Official-account login: runs silently in the background (no terminal
+  // window), opens the browser for OAuth, and resolves with the final result.
   async function runLogin() {
+    if (loginBusy) return;
     setLoginMsg(null);
+    if (!proxyConfigured) {
+      setLoginMsg({ kind: "fail", text: t("officialProxyRequired") });
+      return;
+    }
+    setLoginBusy(true);
+    setLoginPolling(true);
+    setLoginMsg({ kind: "ok", text: t("loginInProgress") });
     try {
-      const r = await api.loginProfile(form.id);
-      setLoginMsg({
-        kind: "ok",
-        text: r.warning ? `⚠ ${r.warning}` : t("loginStarted"),
-      });
+      const r = editing
+        ? await api.loginProfile(form.id, true)
+        : await api.loginDraft(
+            {
+              id: form.id,
+              cli: form.cli,
+              model: form.model.trim(),
+            },
+            true,
+          );
+      if (r.ok && r.logged_in) {
+        setOfficialLoggedIn(true);
+        setLoginMsg({
+          kind: "ok",
+          text: t(editing ? "loginSuccess" : "loginSuccessDraft"),
+        });
+        // Auto-fetch official models right after login succeeds so the model
+        // dropdown is immediately ready with zero extra clicks.
+        if (models === null && !modelsBusy) {
+          void runFetchModels();
+        }
+      } else {
+        setLoginMsg({
+          kind: "fail",
+          text: t("loginFail", { err: r.message }),
+        });
+      }
     } catch (e) {
       setLoginMsg({ kind: "fail", text: t("loginFail", { err: errorMessage(e) }) });
+    } finally {
+      setLoginBusy(false);
+      setLoginPolling(false);
     }
   }
 
   async function runSave() {
     setSaveError(null);
+    if (isOfficial && !proxyConfigured) {
+      setSaveError(t("officialProxyRequired"));
+      return;
+    }
     setSaving(true);
-    // The id is internal: the loaded id when editing, a fresh UUID when
-    // creating (crypto.randomUUID — unique, never surfaced in the UI).
-    const trimmedId = editing ? form.id.trim() : crypto.randomUUID();
+    // The id is internal and never surfaced in the UI. A new draft already
+    // received its UUID at mount (so a pre-save login could use it) and
+    // keeps the same id here; fall back only if that id is unexpectedly
+    // empty.
+    const trimmedId = form.id.trim() || crypto.randomUUID();
     const cw = form.context_window.trim();
     // The context window is optional, but when present it must be a
     // positive integer (Claude Code reads it as CLAUDE_CODE_MAX_CONTEXT_TOKENS,
@@ -597,7 +714,7 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
         api_key: form.api_key,
         api_key_env: form.api_key_env,
         ca_cert: form.ca_cert.trim() || null,
-        use_proxy: form.use_proxy,
+        use_proxy: isOfficial ? true : form.use_proxy,
         // Key mode is only meaningful for the claude engine; the official
         // claude always uses the vendor's x-api-key header (enforced by the
         // backend), so nothing is stored for it.
@@ -639,6 +756,8 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
 
   const isClaude = form.cli === "claude";
   const isOfficial = form.provider_type === "official";
+  const proxyConfigured = proxyHost !== "" && proxyPort > 0;
+  const proxyAddr = proxyConfigured ? `${proxyHost}:${proxyPort}` : "";
   // Official endpoints are fixed (never editable in the form).
   const OFFICIAL_URLS = {
     codex: "https://api.openai.com/v1",
@@ -699,17 +818,36 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
           <span className={`cli-chip ${isClaude ? "claude" : "codex"}`}>
             {isClaude ? "Claude" : "Codex"}
           </span>
+          {isOfficial && (
+            <span
+              className={`status-chip ${
+                officialLoggedIn ? "ok" : form.api_key.trim() ? "muted" : "warn"
+              }`}
+            >
+              {officialLoggedIn && <Check size={11} />}
+              {officialLoggedIn
+                ? t("officialLoggedIn")
+                : form.api_key.trim()
+                  ? `API Key · ${t("keyConfigured")}`
+                  : t("officialNotLoggedIn")}
+            </span>
+          )}
         </div>
         <div className="ed-topbar-actions">
-          {isOfficial && editing && (
+          {isOfficial && (
             <button
               type="button"
               className="btn secondary small"
               onClick={runLogin}
-              title={t("loginHint")}
+              disabled={!proxyConfigured || loginBusy}
+              title={!proxyConfigured ? t("officialProxyRequired") : t("loginHint")}
             >
-              <KeyRound size={13} />
-              {t("loginBtn")}
+              {loginBusy ? <span className="ed-spinner" /> : <KeyRound size={13} />}
+              {loginBusy
+                ? t("loggingIn")
+                : officialLoggedIn
+                  ? t("officialReloginBtn")
+                  : t("loginBtn")}
             </button>
           )}
           <button
@@ -792,7 +930,11 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
                 }
                 onChange={(e) => {
                   const v = e.target.value;
-                  setForm((f) => ({ ...f, provider_type: v }));
+                  setForm((f) => ({
+                    ...f,
+                    provider_type: v,
+                    use_proxy: v === "official" ? true : f.use_proxy,
+                  }));
                 }}
               >
                 <option value="relay">{t("typeRelayOpt")}</option>
@@ -857,15 +999,44 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
             )}
           </div>
 
+          {(isOfficial || form.use_proxy) && !proxyConfigured && (
+            <div className="ed-proxy-banner warn ed-gap">
+              <div className="ed-proxy-banner-copy">
+                <AlertTriangle size={15} />
+                <span>
+                  {isOfficial ? t("officialProxyRequired") : t("proxyNotConfigured")}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn secondary small"
+                onClick={onGoSettings}
+              >
+                <Settings size={13} />
+                {t("officialNeedProxyAction")}
+              </button>
+            </div>
+          )}
+
           <div className="ed-switch-row ed-gap">
             <div className="ed-switch-copy">
-              <span className="ed-label">{t("fProfileUseProxy")}</span>
-              <span className="ed-hint">{t("profileUseProxyHint")}</span>
+              <span className="ed-label ed-switch-label-inline">
+                {isOfficial && <Lock size={12} />}
+                {isOfficial ? t("officialProxyLockedLabel") : t("fProfileUseProxy")}
+              </span>
+              <span className="ed-hint">
+                {isOfficial
+                  ? proxyConfigured
+                    ? t("officialProxyReady", { addr: proxyAddr })
+                    : t("officialProxyLockedHint")
+                  : t("profileUseProxyHint")}
+              </span>
             </div>
             <label className="switch">
               <input
                 type="checkbox"
-                checked={form.use_proxy}
+                checked={isOfficial ? true : form.use_proxy}
+                disabled={isOfficial}
                 onChange={(e) => set("use_proxy", e.target.checked)}
               />
               <span className="switch-track" />
@@ -899,7 +1070,8 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
               type="button"
               className="btn ghost small ed-inline-action"
               onClick={runFetchModels}
-              disabled={modelsBusy || !effectiveBaseUrl}
+              disabled={modelsBusy || !effectiveBaseUrl || (isOfficial && !proxyConfigured)}
+              title={isOfficial && !proxyConfigured ? t("officialProxyRequired") : undefined}
             >
               <RefreshCw size={13} className={modelsBusy ? "ed-spin" : ""} />
               {modelsBusy ? t("fetchingModels") : t("fetchModelsBtn")}

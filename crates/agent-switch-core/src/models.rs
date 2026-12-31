@@ -12,6 +12,19 @@ use crate::engine::Engine;
 use crate::error::Result;
 use crate::profile::Profile;
 use crate::profile_store::ProfileStore;
+use crate::settings::Settings;
+
+/// Curated official Anthropic Claude models used as a fallback when a
+/// subscription-logged-in official Claude profile has no API key (or its OAuth
+/// token is stored in the OS keychain and cannot query `/v1/models` directly).
+pub const OFFICIAL_CLAUDE_MODELS: &[&str] = &[
+    "claude-opus-4-7",
+    "claude-sonnet-4-6",
+    "claude-opus-4-6",
+    "claude-sonnet-4-5",
+    "claude-haiku-4-5",
+    "claude-opus-4-5",
+];
 
 /// Outcome of a model-list fetch.
 pub struct ModelList {
@@ -49,6 +62,24 @@ pub fn fetch_models(
     auth_mode: Option<&str>,
     ca_cert: Option<&str>,
 ) -> Result<ModelList> {
+    fetch_models_with_policy(
+        engine,
+        base_url,
+        api_key,
+        auth_mode,
+        ca_cert,
+        crate::http::ProxyPolicy::Auto,
+    )
+}
+
+pub fn fetch_models_with_policy(
+    engine: Engine,
+    base_url: &str,
+    api_key: &str,
+    auth_mode: Option<&str>,
+    ca_cert: Option<&str>,
+    policy: crate::http::ProxyPolicy,
+) -> Result<ModelList> {
     let base = base_url.trim();
     if base.is_empty() {
         return Ok(ModelList {
@@ -68,10 +99,17 @@ pub fn fetch_models(
 
     let mut last_status: Option<u16> = None;
     for url in candidate_urls(engine, base) {
-        // Same route as the launched CLI: app Settings proxy, then
-        // HTTPS_PROXY, then the Windows system proxy (loopback and
-        // NO_PROXY hosts stay direct).
-        let (agent, proxy) = crate::http::client_for_ca(&url, ca_cert);
+        let (agent, proxy) = match crate::http::client_for_policy(&url, ca_cert, policy) {
+            Ok(pair) => pair,
+            Err(e) => {
+                return Ok(ModelList {
+                    ok: false,
+                    message: e.to_string(),
+                    models: vec![],
+                    max_model_len: None,
+                });
+            }
+        };
         let attempt = || {
             let mut request = agent
                 .get(&url)
@@ -145,6 +183,114 @@ pub fn fetch_models(
     })
 }
 
+/// Fetch the official model list for a keyless subscription-backed `official`
+/// provider. Enforces that a global proxy is configured first, verifies that
+/// the profile's isolated home holds an official login (when `profile_id` is
+/// supplied), and then queries Codex's account/CLI catalog (without the
+/// profile's `model-catalog.json` override) or Anthropic's official models.
+pub fn fetch_official_models(
+    store: &ProfileStore,
+    profile_id: Option<&str>,
+    engine: Engine,
+    settings: &Settings,
+) -> Result<ModelList> {
+    if settings.proxy_url().is_none() {
+        return Ok(ModelList {
+            ok: false,
+            message: "official direct providers require a global proxy — configure proxy host and port in Settings first".to_string(),
+            models: vec![],
+            max_model_len: None,
+        });
+    }
+
+    let profile_id = profile_id.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(id) = profile_id {
+        let auth = crate::runtime::official_auth_status(store, id, engine);
+        if !auth.logged_in {
+            return Ok(ModelList {
+                ok: false,
+                message: "not signed in — click Log in (official account) first, or enter an API key".to_string(),
+                models: vec![],
+                max_model_len: None,
+            });
+        }
+    }
+
+    match engine {
+        Engine::Codex => {
+            let home = profile_id
+                .map(|id| crate::runtime::profile_home_path(store, id, Engine::Codex));
+            let (models, from_account) =
+                crate::codex::official_models_for_home(home.as_deref(), settings);
+            if models.is_empty() {
+                return Ok(ModelList {
+                    ok: false,
+                    message: "could not load official Codex models — ensure Codex CLI is installed and your proxy can reach OpenAI".to_string(),
+                    models: vec![],
+                    max_model_len: None,
+                });
+            }
+            let message = if from_account {
+                "fetched from official Codex account".to_string()
+            } else {
+                "loaded from installed Codex CLI catalog".to_string()
+            };
+            Ok(ModelList {
+                ok: true,
+                message,
+                models,
+                max_model_len: None,
+            })
+        }
+        Engine::Claude => {
+            // Try the live Anthropic models endpoint when an OAuth access token
+            // is stored in `.credentials.json`; fall back to the curated
+            // official Claude model list when the token lives in the OS
+            // keychain or OAuth scopes do not cover `/v1/models`.
+            if let Some(id) = profile_id {
+                if let Some(token) = crate::runtime::claude_oauth_access_token(store, id) {
+                    let url = "https://api.anthropic.com/v1/models";
+                    let (agent, _) = crate::http::client_for_policy(
+                        url,
+                        None,
+                        crate::http::ProxyPolicy::RequireSettings,
+                    )?;
+                    let resp = crate::http::with_retry(|| {
+                        agent
+                            .get(url)
+                            .set("accept", "application/json")
+                            .set("Authorization", &format!("Bearer {token}"))
+                            .set("anthropic-version", "2023-06-01")
+                            .set("anthropic-beta", "oauth-2025-04-20")
+                            .timeout(crate::http::PROBE_TIMEOUT)
+                            .call()
+                    });
+                    if let Ok(response) = resp {
+                        if (200..300).contains(&response.status()) {
+                            let body = response.into_string().unwrap_or_default();
+                            let (models, max_model_len) = parse_model_list(&body);
+                            if !models.is_empty() {
+                                return Ok(ModelList {
+                                    ok: true,
+                                    message: format!("connected to {url}"),
+                                    models,
+                                    max_model_len,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(ModelList {
+                ok: true,
+                message: "loaded official Claude model catalog".to_string(),
+                models: OFFICIAL_CLAUDE_MODELS.iter().map(|s| s.to_string()).collect(),
+                max_model_len: None,
+            })
+        }
+    }
+}
+
 /// Strict-sync merge: replace the stored model list with what the provider
 /// currently serves, while keeping the profile's default model (it is what
 /// every launch starts on, and relays regularly omit it from /models —
@@ -210,16 +356,30 @@ pub fn sync_profile_models(
     store: &ProfileStore,
     profile: &Profile,
 ) -> Result<(Profile, Option<String>)> {
+    let policy = if profile.requires_proxy() {
+        crate::http::ProxyPolicy::RequireSettings
+    } else {
+        crate::http::ProxyPolicy::Auto
+    };
+    sync_profile_models_with_policy(store, profile, policy)
+}
+
+pub fn sync_profile_models_with_policy(
+    store: &ProfileStore,
+    profile: &Profile,
+    policy: crate::http::ProxyPolicy,
+) -> Result<(Profile, Option<String>)> {
     if profile.is_official() {
         return Ok((profile.clone(), None));
     }
     let key = crate::launcher::resolve_api_key(profile)?;
-    let list = fetch_models(
+    let list = fetch_models_with_policy(
         profile.engine(),
         &profile.provider.base_url,
         &key,
         profile.provider.auth_mode.as_deref(),
         profile.provider.ca_cert.as_deref(),
+        policy,
     )?;
     if !list.ok || list.models.is_empty() {
         let note = if !list.ok {
@@ -433,5 +593,46 @@ mod tests {
                 "https://r.example.com/models"
             ]
         );
+    }
+
+    #[test]
+    fn fetch_official_models_requires_proxy_and_login() {
+        let dir = std::env::temp_dir().join(format!(
+            "as-official-models-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let store = ProfileStore { root: dir.clone() };
+        let no_proxy = Settings::default();
+        let with_proxy = Settings {
+            proxy_host: "127.0.0.1".into(),
+            proxy_port: 7897,
+            ..Settings::default()
+        };
+
+        // Missing proxy must fail fast.
+        let r = fetch_official_models(&store, Some("p1"), Engine::Claude, &no_proxy).unwrap();
+        assert!(!r.ok);
+        assert!(r.message.contains("proxy"));
+
+        // Proxy set, but not signed in must fail with login guidance.
+        let r = fetch_official_models(&store, Some("p1"), Engine::Claude, &with_proxy).unwrap();
+        assert!(!r.ok);
+        assert!(r.message.contains("not signed in"));
+
+        // Signed in Claude home returns the official Claude model list.
+        let claude_home = store.runtime_dir().join("p1").join(".claude");
+        std::fs::create_dir_all(&claude_home).unwrap();
+        std::fs::write(
+            claude_home.join(".claude.json"),
+            r#"{"oauthAccount":{"accountUuid":"acc-1"}}"#,
+        )
+        .unwrap();
+        let r = fetch_official_models(&store, Some("p1"), Engine::Claude, &with_proxy).unwrap();
+        assert!(r.ok);
+        assert!(!r.models.is_empty());
+        assert!(r.models.iter().any(|m| m.contains("claude-")));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

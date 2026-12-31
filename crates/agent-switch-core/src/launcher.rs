@@ -98,17 +98,39 @@ pub fn sanitized_child_env() -> Vec<(String, String)> {
         .collect()
 }
 
+/// Every proxy environment variable managed per provider / per session.
+/// Set in full when proxy mode is active, and explicitly cleared in Direct
+/// mode so stale shell/terminal proxy variables never leak into child tools.
+pub const PROXY_ENV_KEYS: &[&str] = &[
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "NODE_USE_ENV_PROXY",
+    "GLOBAL_AGENT_HTTP_PROXY",
+    "GLOBAL_AGENT_HTTPS_PROXY",
+    "npm_config_proxy",
+    "npm_config_https_proxy",
+];
+
 /// The global proxy setting (settings.toml) as env pairs for a launched
-/// CLI. Empty when no proxy is configured (direct connection).
+/// CLI and all of its child subprocesses (MCP servers, shell tools, Node
+/// fetch, Python, curl, git, npm). Empty when no proxy is configured
+/// (direct connection).
 ///
-/// All-case spellings are set so both old-style and new-style HTTP stacks
-/// see it, and `NO_PROXY` keeps `localhost`/`127.0.0.1` on the direct path
-/// so a local vLLM / SGLang endpoint keeps working while the proxy is on.
+/// All-case spellings plus Node (`NODE_USE_ENV_PROXY=1`, `GLOBAL_AGENT_*`)
+/// and npm vars are set so every HTTP stack inside the session routes
+/// through the proxy, while `NO_PROXY` keeps loopback direct so local
+/// vLLM / SGLang endpoints stay reachable.
 pub fn proxy_env_pairs(settings: &Settings) -> Vec<(String, String)> {
     let Some(url) = settings.proxy_url() else {
         return Vec::new();
     };
-    const LOOPBACK: &str = "localhost,127.0.0.1";
+    const LOOPBACK: &str = "localhost,127.0.0.1,::1";
     vec![
         ("HTTP_PROXY".into(), url.clone()),
         ("HTTPS_PROXY".into(), url.clone()),
@@ -118,16 +140,21 @@ pub fn proxy_env_pairs(settings: &Settings) -> Vec<(String, String)> {
         ("all_proxy".into(), url.clone()),
         ("NO_PROXY".into(), LOOPBACK.into()),
         ("no_proxy".into(), LOOPBACK.into()),
+        ("NODE_USE_ENV_PROXY".into(), "1".into()),
+        ("GLOBAL_AGENT_HTTP_PROXY".into(), url.clone()),
+        ("GLOBAL_AGENT_HTTPS_PROXY".into(), url.clone()),
+        ("npm_config_proxy".into(), url.clone()),
+        ("npm_config_https_proxy".into(), url),
     ]
 }
 
 /// Resolve the effective `Settings` for launching/resuming `profile` with an
 /// optional caller-supplied proxy override (`use_proxy`):
-/// - When `profile.provider.use_proxy` is enabled, the profile is locked to
-///   proxy mode: every launch and resume requires the global proxy configured
-///   in `settings.toml`, and passing `Some(false)` (direct) is rejected until
-///   the provider-level switch is turned off.
-/// - When `profile.provider.use_proxy` is false:
+/// - When `profile.requires_proxy()` is true (either `profile.provider.use_proxy`
+///   is enabled or `profile.is_official()`), the profile is locked to proxy mode:
+///   every login, launch, and resume requires the global proxy configured in
+///   `settings.toml`, and passing `Some(false)` (direct) is rejected.
+/// - Otherwise:
 ///   - `Some(true)` requires and uses the configured global proxy;
 ///   - `Some(false)` forces direct connection (clears proxy for this launch);
 ///   - `None` keeps `settings` as-is.
@@ -136,16 +163,22 @@ pub fn effective_settings_for_profile(
     profile: &Profile,
     use_proxy: Option<bool>,
 ) -> Result<Settings> {
-    if profile.provider.use_proxy {
+    if profile.requires_proxy() {
         if use_proxy == Some(false) {
-            return Err(crate::error::Error::Other(
-                "this provider has 'use configured proxy by default' enabled — turn off the provider's proxy switch to launch direct".into(),
-            ));
+            let msg = if profile.is_official() {
+                "official direct providers require the configured global proxy and cannot launch direct"
+            } else {
+                "this provider has 'use configured proxy by default' enabled — turn off the provider's proxy switch to launch direct"
+            };
+            return Err(crate::error::Error::Other(msg.into()));
         }
         if settings.proxy_url().is_none() {
-            return Err(crate::error::Error::Other(
-                "proxy not configured — set the proxy host and port in settings first".into(),
-            ));
+            let msg = if profile.is_official() {
+                "official direct providers require a global proxy — configure proxy host and port in Settings first"
+            } else {
+                "proxy not configured — set the proxy host and port in settings first"
+            };
+            return Err(crate::error::Error::Other(msg.into()));
         }
         return Ok(settings);
     }
@@ -380,8 +413,15 @@ pub fn launch_in_runtime(
             cmd.env("DISABLE_AUTOUPDATER", "1");
         }
     }
-    for (k, v) in proxy_env_pairs(settings) {
-        cmd.env(k, v);
+    let proxy_pairs = proxy_env_pairs(settings);
+    if proxy_pairs.is_empty() {
+        for k in PROXY_ENV_KEYS {
+            cmd.env_remove(k);
+        }
+    } else {
+        for (k, v) in proxy_pairs {
+            cmd.env(k, v);
+        }
     }
     for (k, v) in ca_env_pairs(profile) {
         cmd.env(k, v);
@@ -600,13 +640,18 @@ fn prepare_terminal_launch_impl(
     let env = non_secret_env(&runtime, profile);
     let all_args = launch_args(settings, runtime.engine, extra_args);
     let pinned = pinned_version_for_args(store, runtime.engine, &all_args);
+    let proxy_pairs = proxy_env_pairs(settings);
     // The API key is injected into the terminal process by
     // open_in_system_terminal at launch; it must never be written to the
-    // script file (spec §9).
+    // script file (spec §9). Non-secret proxy env vars ARE written into the
+    // start script (and cleared there in direct mode) so single-instance
+    // terminals like Windows Terminal (`wt.exe`) never drop them and every
+    // child process in the session inherits the exact proxy setting.
     let script_path = write_start_script(
         &runtime.dir,
         script_stem,
         &env,
+        &proxy_pairs,
         runtime.engine,
         &all_args,
         workspace,
@@ -614,8 +659,7 @@ fn prepare_terminal_launch_impl(
     )?;
 
     // Secret/injected env pairs: the API key first, then the global proxy
-    // pairs (also injected at open time — they travel the same way so a
-    // pinned terminal that does not pass env through still gets them).
+    // pairs (also mirrored on the terminal process env).
     // Official profiles without a key inject NO key var at all — the
     // logged-in subscription account in the isolated home is the
     // credential, and an empty key var would shadow it (API-key mode with
@@ -624,7 +668,7 @@ fn prepare_terminal_launch_impl(
     if !(profile.is_official() && key.is_empty()) {
         launch_env.push((key_env_for(profile), key));
     }
-    launch_env.extend(proxy_env_pairs(settings));
+    launch_env.extend(proxy_pairs);
     crate::logging::info(&format!(
         "prepared terminal launch for profile '{}' (script {})",
         profile.id,
@@ -707,6 +751,7 @@ fn write_start_script(
     dir: &Path,
     stem: &str,
     env: &[(&'static str, String)],
+    proxy_pairs: &[(String, String)],
     engine: Engine,
     args: &[String],
     workspace: &Path,
@@ -732,6 +777,17 @@ fn write_start_script(
         for (k, v) in env {
             s.push_str(&format!("$env:{k} = '{}'\n", ps_quote(v)));
         }
+        if proxy_pairs.is_empty() {
+            for k in PROXY_ENV_KEYS {
+                s.push_str(&format!(
+                    "Remove-Item -Path 'Env:{k}' -ErrorAction SilentlyContinue\n"
+                ));
+            }
+        } else {
+            for (k, v) in proxy_pairs {
+                s.push_str(&format!("$env:{k} = '{}'\n", ps_quote(v)));
+            }
+        }
         s.push_str(&format!(
             "Set-Location -LiteralPath '{}'\n",
             ps_quote(workspace.to_string_lossy().as_ref())
@@ -750,6 +806,15 @@ fn write_start_script(
         for (k, v) in env {
             s.push_str(&format!("export {k}='{}'\n", sh_quote(v)));
         }
+        if proxy_pairs.is_empty() {
+            for k in PROXY_ENV_KEYS {
+                s.push_str(&format!("unset {k}\n"));
+            }
+        } else {
+            for (k, v) in proxy_pairs {
+                s.push_str(&format!("export {k}='{}'\n", sh_quote(v)));
+            }
+        }
         s.push_str(&format!(
             "cd '{}' || exit 1\n",
             sh_quote(workspace.to_string_lossy().as_ref())
@@ -766,15 +831,296 @@ fn write_start_script(
     }
 }
 
-/// The CLI arguments that drive the official-account login flow. Codex has
-/// a dedicated subcommand (`codex login`, which itself offers browser
-/// OAuth, `--with-api-key` and `--device-auth`); Claude Code started in a
-/// FRESH isolated home (no `.credentials.json` yet) opens its own login
-/// screen on start, so it needs no argument at all.
+/// The CLI arguments that drive the interactive terminal login flow.
 pub fn login_args(engine: Engine) -> Vec<String> {
     match engine {
         Engine::Codex => vec!["login".to_string()],
         Engine::Claude => Vec::new(),
+    }
+}
+
+/// The CLI arguments that drive the headless background OAuth login flow
+/// (opens the browser directly, handles the localhost OAuth callback, writes
+/// credentials into the isolated home, and exits without needing a terminal).
+pub fn background_login_args(engine: Engine) -> Vec<String> {
+    match engine {
+        Engine::Codex => vec!["login".to_string()],
+        Engine::Claude => vec!["auth".to_string(), "login".to_string()],
+    }
+}
+
+/// Outcome of a headless background official-account login.
+#[derive(Debug, Clone)]
+pub struct LoginOutcome {
+    pub ok: bool,
+    pub logged_in: bool,
+    pub message: String,
+}
+
+fn login_cancel_registry(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>> {
+    static REG: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        >,
+    > = std::sync::OnceLock::new();
+    REG.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Strip basic ANSI escape sequences so CLI stderr lines render cleanly in GUI.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for ch in chars.by_ref() {
+                if ch.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Run the official-account OAuth login silently in the background (no black
+/// console window on Windows): the CLI opens the user's browser directly,
+/// completes the OAuth callback through the configured proxy, saves credentials
+/// into the profile's isolated home, and exits. Returns the final result.
+pub fn run_background_login(
+    store: &ProfileStore,
+    profile: &Profile,
+    settings: &Settings,
+    workspace: &Path,
+) -> Result<LoginOutcome> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let engine = profile.engine();
+    crate::cli_health::ensure_ready(engine)?;
+    let runtime = create_runtime(store, profile, workspace)?;
+    if matches!(engine, Engine::Codex) {
+        sync_codex_daemon_proxy(&runtime.home, settings);
+    } else {
+        let _ = crate::runtime::seed_claude_home(&runtime.home, None);
+    }
+    let bin = find_engine_binary(engine)?;
+
+    // Cancel any previous in-flight login for the same profile so retries
+    // never collide on the localhost OAuth callback port.
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut reg) = login_cancel_registry().lock() {
+        if let Some(prev) = reg.insert(profile.id.clone(), Arc::clone(&cancel)) {
+            prev.store(true, Ordering::Relaxed);
+        }
+    }
+
+    // cli_health::command handles Windows .cmd wrapping AND sets CREATE_NO_WINDOW
+    // (0x08000000) so no black console window ever flashes on Windows.
+    let mut cmd = crate::cli_health::command(&bin);
+    cmd.env_clear();
+    cmd.envs(sanitized_child_env());
+    crate::resolve::prepend_bin_dir_to_path(&mut cmd, &bin);
+    cmd.current_dir(workspace)
+        .env(engine.home_env(), &runtime.home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let proxy_pairs = proxy_env_pairs(settings);
+    if proxy_pairs.is_empty() {
+        for k in PROXY_ENV_KEYS {
+            cmd.env_remove(k);
+        }
+    } else {
+        for (k, v) in proxy_pairs {
+            cmd.env(k, v);
+        }
+    }
+    for arg in background_login_args(engine) {
+        cmd.arg(arg);
+    }
+
+    crate::logging::info(&format!(
+        "background official login started for '{}' (home {})",
+        profile.id,
+        runtime.home.display()
+    ));
+
+    let mut child = cmd.spawn()?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(r) = stdout {
+            let _ = r.take(512 * 1024).read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(r) = stderr {
+            let _ = r.take(512 * 1024).read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+
+    const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
+    let deadline = Instant::now() + LOGIN_TIMEOUT;
+    let mut timed_out = false;
+    let mut cancelled = false;
+    let exit_status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            timed_out = true;
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    };
+
+    if let Ok(mut reg) = login_cancel_registry().lock() {
+        if reg
+            .get(&profile.id)
+            .is_some_and(|cur| Arc::ptr_eq(cur, &cancel))
+        {
+            reg.remove(&profile.id);
+        }
+    }
+
+    let out_text = out_handle.join().unwrap_or_default();
+    let err_text = err_handle.join().unwrap_or_default();
+
+    if cancelled {
+        return Ok(LoginOutcome {
+            ok: false,
+            logged_in: false,
+            message: "login superseded by a newer login attempt".to_string(),
+        });
+    }
+    if timed_out {
+        return Ok(LoginOutcome {
+            ok: false,
+            logged_in: false,
+            message: "login timed out after 5 minutes — please try again".to_string(),
+        });
+    }
+
+    let auth = crate::runtime::official_auth_status(store, &profile.id, engine);
+    if auth.logged_in {
+        crate::logging::info(&format!(
+            "background official login succeeded for '{}'",
+            profile.id
+        ));
+        return Ok(LoginOutcome {
+            ok: true,
+            logged_in: true,
+            message: "official account signed in".to_string(),
+        });
+    }
+
+    let combined = format!("{}\n{}", strip_ansi(&err_text), strip_ansi(&out_text));
+    let snippet = combined
+        .lines()
+        .map(str::trim)
+        .filter(|l| {
+            !l.is_empty()
+                && !l.starts_with("http://")
+                && !l.starts_with("https://")
+                && !l.starts_with("Starting local login server")
+                && !l.starts_with("If your browser did not open")
+                && !l.starts_with("If the browser didn't open")
+                && !l.starts_with("Opening browser")
+                && !l.starts_with("Paste code here")
+        })
+        .last()
+        .unwrap_or("")
+        .chars()
+        .take(220)
+        .collect::<String>();
+
+    let message = if !snippet.is_empty() {
+        snippet
+    } else if let Some(st) = exit_status {
+        format!("login did not complete (exit {st})")
+    } else {
+        "login did not complete".to_string()
+    };
+    crate::logging::warn(&format!(
+        "background official login failed for '{}': {message}",
+        profile.id
+    ));
+    Ok(LoginOutcome {
+        ok: false,
+        logged_in: false,
+        message,
+    })
+}
+
+/// Placeholder models used only while logging in to a brand-new official
+/// draft. `prepare_home_for_launch` writes a Codex `config.toml` from the
+/// profile, so the login runtime needs a non-empty model; the saved profile
+/// still requires the user to choose a real default model before it can be
+/// saved or launched.
+const DRAFT_LOGIN_CODEX_MODEL: &str = "gpt-5.6";
+const DRAFT_LOGIN_CLAUDE_MODEL: &str = "claude-sonnet-4-5";
+
+/// Build the in-memory `official` profile used for signing in before a new
+/// editor draft has been saved. The caller passes the draft's final id, so
+/// the isolated home (and the subscription credentials written into it) is
+/// reused unchanged when the profile is eventually saved and launched.
+///
+/// No API key is carried: login must hit the vendor with a clean
+/// environment and leave the subscription credential in the isolated home.
+pub fn official_login_draft(id: &str, engine: Engine, model: &str) -> Profile {
+    let (base_url, fallback_model) = match engine {
+        Engine::Codex => ("https://api.openai.com/v1", DRAFT_LOGIN_CODEX_MODEL),
+        Engine::Claude => ("https://api.anthropic.com", DRAFT_LOGIN_CLAUDE_MODEL),
+    };
+    let default_model = match model.trim() {
+        "" => fallback_model.to_string(),
+        trimmed => trimmed.to_string(),
+    };
+    Profile {
+        id: id.to_string(),
+        name: id.to_string(),
+        description: String::new(),
+        provider: crate::profile::ProviderConfig {
+            provider_type: "official".to_string(),
+            base_url: base_url.to_string(),
+            api_key: None,
+            api_key_env: None,
+            auth_mode: None,
+            ca_cert: None,
+            use_proxy: true,
+        },
+        model: crate::profile::ModelConfig {
+            default: default_model,
+            effort: None,
+            context_window: None,
+            max_output_tokens: None,
+            auto_compact_window: None,
+            models: Vec::new(),
+        },
+        codex: crate::profile::CodexConfig {
+            provider_name: id.to_string(),
+        },
+        cli: engine.value().to_string(),
     }
 }
 
@@ -819,9 +1165,17 @@ pub fn login_in_runtime_with_settings(
     cmd.envs(sanitized_child_env());
     cmd.current_dir(workspace)
         .env(engine.home_env(), &runtime.home);
-    // Forward configured proxy so official OAuth login works behind a local proxy.
-    for (k, v) in proxy_env_pairs(settings) {
-        cmd.env(k, v);
+    // Forward configured proxy so official OAuth login works behind a local
+    // proxy; clear ambient proxy vars when running direct.
+    let proxy_pairs = proxy_env_pairs(settings);
+    if proxy_pairs.is_empty() {
+        for k in PROXY_ENV_KEYS {
+            cmd.env_remove(k);
+        }
+    } else {
+        for (k, v) in proxy_pairs {
+            cmd.env(k, v);
+        }
     }
     for arg in login_args(engine) {
         cmd.arg(arg);
@@ -856,6 +1210,9 @@ pub fn prepare_login_with_settings(
     workspace: &Path,
 ) -> Result<TerminalLaunch> {
     let runtime = create_runtime(store, profile, workspace)?;
+    if matches!(runtime.engine, Engine::Codex) {
+        sync_codex_daemon_proxy(&runtime.home, settings);
+    }
     let runtime_id = runtime
         .dir
         .file_name()
@@ -865,10 +1222,12 @@ pub fn prepare_login_with_settings(
         runtime.engine.home_env(),
         runtime.home.to_string_lossy().into_owned(),
     )];
+    let proxy_pairs = proxy_env_pairs(settings);
     let script_path = write_start_script(
         &runtime.dir,
         "login",
         &env,
+        &proxy_pairs,
         runtime.engine,
         &login_args(runtime.engine),
         workspace,
@@ -879,12 +1238,13 @@ pub fn prepare_login_with_settings(
         profile.id,
         script_path.display()
     ));
-    // Forward configured proxy so official OAuth login works behind a local proxy.
+    // Forward configured proxy so official OAuth login works behind a local proxy
+    // (both in the script for single-instance terminals like wt.exe and on env).
     Ok(TerminalLaunch {
         runtime_id,
         script_path,
         runtime,
-        env: proxy_env_pairs(settings),
+        env: proxy_pairs,
     })
 }
 
@@ -1494,8 +1854,10 @@ mod tests {
         assert!(flat.contains("ALL_PROXY=http://10.0.0.1:8080"));
         assert!(flat.contains("all_proxy=http://10.0.0.1:8080"));
         // Loopback stays direct so a local vLLM keeps working.
-        assert!(flat.contains("NO_PROXY=localhost,127.0.0.1"));
-        assert!(flat.contains("no_proxy=localhost,127.0.0.1"));
+        assert!(flat.contains("NO_PROXY=localhost,127.0.0.1,::1"));
+        assert!(flat.contains("no_proxy=localhost,127.0.0.1,::1"));
+        assert!(flat.contains("NODE_USE_ENV_PROXY=1"));
+        assert!(flat.contains("npm_config_https_proxy=http://10.0.0.1:8080"));
     }
 
     #[test]
@@ -1514,17 +1876,22 @@ mod tests {
         let launch =
             prepare_terminal_launch_impl(&store, &p, &s, &dir, &[], "start", None).unwrap();
         let content = std::fs::read_to_string(&launch.script_path).unwrap();
-        // The bypass flag is baked into the generated script...
+        // The bypass flag and non-secret proxy env are baked into the
+        // generated script so single-instance terminals (wt.exe) and every
+        // child subprocess in the session inherit them; the API key NEVER
+        // touches the script on disk (spec §9).
         assert!(content.contains("--dangerously-bypass-approvals-and-sandbox"));
-        // ...while the proxy pairs travel in the in-process env vec,
-        // never into the script file.
         let has = |kv: &[(String, String)], k: &str| kv.iter().any(|(kk, _)| kk == k);
         assert!(has(&launch.env, "OPENAI_API_KEY"));
         assert!(has(&launch.env, "HTTP_PROXY"));
         assert!(has(&launch.env, "NO_PROXY"));
+        assert!(has(&launch.env, "NODE_USE_ENV_PROXY"));
         assert!(!content.contains("sk-settings-secret"));
-        assert!(!content.contains("HTTP_PROXY"));
-        // Default settings: no flag, no proxy.
+        assert!(content.contains("HTTP_PROXY"));
+        assert!(content.contains("HTTPS_PROXY"));
+        assert!(content.contains("NODE_USE_ENV_PROXY"));
+        // Default (direct) settings: no flag, no proxy in env, and ambient
+        // proxy vars are explicitly cleared in the script.
         let launch = prepare_terminal_launch_impl(
             &store,
             &p,
@@ -1537,6 +1904,10 @@ mod tests {
         .unwrap();
         let content = std::fs::read_to_string(&launch.script_path).unwrap();
         assert!(!content.contains("--dangerously"));
+        assert!(
+            content.contains("unset HTTP_PROXY")
+                || content.contains("Remove-Item -Path 'Env:HTTP_PROXY'")
+        );
         assert_eq!(launch.env.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1698,5 +2069,80 @@ mod tests {
         assert!(content.contains("login"));
         assert!(!content.contains("OPENAI_API_KEY"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn effective_settings_enforces_proxy_for_official_profiles() {
+        let mut p = profile("codex", None, None, None);
+        p.provider.provider_type = "official".into();
+        p.provider.use_proxy = false; // even legacy official TOMLs without use_proxy
+        let with_proxy = Settings {
+            proxy_host: "127.0.0.1".into(),
+            proxy_port: 7897,
+            ..Settings::default()
+        };
+        let without_proxy = Settings::default();
+
+        assert!(effective_settings_for_profile(without_proxy, &p, None).is_err());
+        assert!(effective_settings_for_profile(with_proxy.clone(), &p, Some(false)).is_err());
+        assert_eq!(
+            effective_settings_for_profile(with_proxy, &p, None)
+                .unwrap()
+                .proxy_url()
+                .as_deref(),
+            Some("http://127.0.0.1:7897")
+        );
+    }
+
+    #[test]
+    fn official_login_draft_fills_vendor_defaults_without_a_key() {
+        let codex = official_login_draft("draft-login-codex", Engine::Codex, "  ");
+        assert!(codex.is_official());
+        assert!(codex.provider.use_proxy);
+        assert_eq!(codex.cli, "codex");
+        assert_eq!(codex.model.default, "gpt-5.6");
+        assert_eq!(codex.provider.base_url, "https://api.openai.com/v1");
+        assert!(codex.provider.api_key.is_none());
+
+        let claude = official_login_draft("draft-login-claude", Engine::Claude, " claude-opus-5 ");
+        assert!(claude.is_official());
+        assert!(claude.provider.use_proxy);
+        assert_eq!(claude.cli, "claude");
+        assert_eq!(claude.model.default, "claude-opus-5");
+        assert_eq!(claude.provider.base_url, "https://api.anthropic.com");
+        assert!(claude.provider.api_key.is_none());
+    }
+
+    #[test]
+    fn draft_official_login_writes_a_valid_codex_home_config() {
+        let dir = std::env::temp_dir().join(format!(
+            "as-draft-login-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let store = ProfileStore { root: dir.clone() };
+        let profile = official_login_draft("draft-login-id", Engine::Codex, "");
+        let launch = prepare_login(&store, &profile, &dir).unwrap();
+        let config = std::fs::read_to_string(launch.runtime.home.join("config.toml")).unwrap();
+        assert!(config.contains("model = \"gpt-5.6\""));
+        assert!(config.contains("cli_auth_credentials_store = \"file\""));
+        assert!(config.contains("model_catalog_json"));
+        assert!(!config.contains("OPENAI_API_KEY"));
+        assert_eq!(
+            launch.runtime.dir,
+            dir.join("rt")
+                .join(crate::runtime::compact_home_name("draft-login-id"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn background_login_args_and_ansi_strip() {
+        assert_eq!(background_login_args(Engine::Codex), vec!["login"]);
+        assert_eq!(
+            background_login_args(Engine::Claude),
+            vec!["auth", "login"]
+        );
+        assert_eq!(strip_ansi("\x1b[31mError:\x1b[0m bad proxy"), "Error: bad proxy");
     }
 }

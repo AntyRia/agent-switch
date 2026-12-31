@@ -253,8 +253,14 @@ export default function SettingsPage() {
   }
 
   async function saveTerminal() {
-    const path = terminalMode === "custom" ? terminalPath.trim() : "";
-    if (terminalMode === "custom" && path !== "") {
+    const rawPath = terminalPath.trim().replace(/^["']|["']$/g, "").trim();
+    const path = terminalMode === "custom" ? rawPath : "";
+    if (terminalMode === "custom") {
+      if (path === "") {
+        setTerminalPathOk(false);
+        patchItem("terminal", { ok: false, error: t("terminalStatusBad") });
+        return;
+      }
       const ok = await api.pathExists(path);
       setTerminalPathOk(ok);
       if (!ok) {

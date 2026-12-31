@@ -132,6 +132,13 @@ impl Profile {
             .eq_ignore_ascii_case("official")
     }
 
+    /// True when this profile must always route through the configured global
+    /// proxy (either because the provider-level default-proxy switch is on, or
+    /// because it is an `official` vendor-direct provider).
+    pub fn requires_proxy(&self) -> bool {
+        self.provider.use_proxy || self.is_official()
+    }
+
     /// Render the profile as TOML with a stable, human-readable field order.
     pub fn to_toml(&self) -> String {
         let mut s = String::new();

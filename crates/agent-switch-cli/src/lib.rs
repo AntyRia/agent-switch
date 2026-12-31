@@ -840,15 +840,25 @@ pub(crate) fn cmd_remove(store: &ProfileStore, id: &str, yes: bool) -> Result<bo
 pub(crate) fn test_profile(store: &ProfileStore, id: &str) -> Result<bool> {
     let p = get_profile(store, id)?;
     let key = launcher::resolve_api_key(&p)?;
-    let result = health::test_engine(
-        p.engine(),
-        &p.provider.base_url,
-        &key,
-        &p.model.default,
-        p.provider.auth_mode.as_deref(),
-        p.is_official(),
-        p.provider.ca_cert.as_deref(),
-    )?;
+    let policy = if p.requires_proxy() {
+        agent_switch_core::http::ProxyPolicy::RequireSettings
+    } else {
+        agent_switch_core::http::ProxyPolicy::Auto
+    };
+    let result = if p.is_official() && key.trim().is_empty() {
+        health::test_official_subscription(store, Some(&p.id), p.engine(), &Settings::load())
+    } else {
+        health::test_engine_with_policy(
+            p.engine(),
+            &p.provider.base_url,
+            &key,
+            &p.model.default,
+            p.provider.auth_mode.as_deref(),
+            p.is_official(),
+            p.provider.ca_cert.as_deref(),
+            policy,
+        )?
+    };
     println!("Profile:  {}", p.id);
     println!("Endpoint: {}", p.provider.base_url);
     println!("Model:    {}", p.model.default);
@@ -868,24 +878,29 @@ pub(crate) fn cmd_test(store: &ProfileStore, id: &str) -> Result<()> {
 fn cmd_models(store: &ProfileStore, id: &str) -> Result<()> {
     let p = get_profile(store, id)?;
     let key = launcher::resolve_api_key(&p)?;
-    // Listing is a key-only feature: a keyless official profile relies on a
-    // subscription login, and that login state has no list endpoint.
-    if p.is_official() && key.trim().is_empty() {
-        bail!("no key set — fetching the model list requires a key (subscription login has no list endpoint)");
-    }
-    // Official claude always speaks the vendor's x-api-key convention.
-    let auth_mode = if p.is_official() {
-        Some("api_key")
+    let list = if p.is_official() && key.trim().is_empty() {
+        models::fetch_official_models(store, Some(&p.id), p.engine(), &Settings::load())?
     } else {
-        p.provider.auth_mode.as_deref()
+        // Official claude always speaks the vendor's x-api-key convention.
+        let auth_mode = if p.is_official() {
+            Some("api_key")
+        } else {
+            p.provider.auth_mode.as_deref()
+        };
+        let policy = if p.requires_proxy() {
+            agent_switch_core::http::ProxyPolicy::RequireSettings
+        } else {
+            agent_switch_core::http::ProxyPolicy::Auto
+        };
+        models::fetch_models_with_policy(
+            p.engine(),
+            &p.provider.base_url,
+            &key,
+            auth_mode,
+            p.provider.ca_cert.as_deref(),
+            policy,
+        )?
     };
-    let list = models::fetch_models(
-        p.engine(),
-        &p.provider.base_url,
-        &key,
-        auth_mode,
-        p.provider.ca_cert.as_deref(),
-    )?;
     if !list.ok {
         bail!("failed to fetch models: {}", list.message);
     }

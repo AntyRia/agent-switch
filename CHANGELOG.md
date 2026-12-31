@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-31
+
+### Added
+
+- **Official direct (vendor subscription) full workflow.**
+  - Live subscription login status detection (`official_auth_status`) for Codex (`.codex/auth.json`) and Claude (`.claude/.credentials.json` & `.claude.json`), displayed on both Provider cards and the Provider Editor (with automatic refresh on focus).
+  - Pre-save official draft login (`login_draft`): sign in to a brand-new official provider before clicking Save while preserving the same isolated runtime home and credentials.
+  - Headless background OAuth login (`run_background_login`) using `codex login` / `claude auth login` with `CREATE_NO_WINDOW` on Windows — opens the browser directly with no black console window, reports the final login result in the GUI, and automatically fetches the official model list in the Editor once sign-in completes.
+  - Keyless official model fetching (`fetch_official_models`): queries Codex's live official account / CLI catalog in a clean, catalog-free temp home via the configured proxy (bypassing the profile's own `model-catalog.json` override) and supports official Claude models.
+
+### Fixed
+
+- **End-to-end provider & session proxy coverage.**
+  - Enforced the global Settings proxy for all `official` direct providers across login, model fetch, connection test, save, launch, and session resume (with one-click Settings shortcut when unset).
+  - Fixed Windows Terminal (`wt.exe`) single-instance proxy env dropping by writing full proxy env vars (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, lowercase variants, `NO_PROXY`, `NODE_USE_ENV_PROXY=1`, `GLOBAL_AGENT_*`, `npm_config_*`) directly into generated start/resume/login scripts (and explicitly clearing them in Direct mode), ensuring every child subprocess (CLI, Codex daemon, MCP servers, shell tools) strictly obeys the active proxy mode.
+  - Applied `ProxyPolicy::RequireSettings` to provider-level HTTP probes (`test_connection`, `fetch_models`, `detect_capabilities`, `sync_profile_models`, `get_server_cache`) whenever a provider enables proxy mode, and synced the Codex daemon proxy during official login.
+- **Custom terminal path resolution.**
+  - Added recipe matching for `pwsh.exe`, `WindowsTerminal.exe`, `wezterm-gui.exe`, `ConEmu64.exe`, `git-bash.exe`, `mintty.exe`, `tabby.exe`, `ghostty`, and macOS `.app` bundles; stripped surrounding quotes from pasted Windows paths; switched WezTerm to `wezterm start`; added `CREATE_NEW_CONSOLE` for direct Windows PowerShell/cmd launches; and surfaced fallback warnings whenever a configured custom path cannot be used instead of silently ignoring it.
+
 ## [0.5.2] - 2026-12-31
 
 ### Added

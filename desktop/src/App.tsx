@@ -5,10 +5,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   BarChart3,
+  Check,
   Globe,
   Info,
   KeyRound,
   Layers,
+  Lock,
   Monitor,
   Moon,
   Pencil,
@@ -89,6 +91,7 @@ function AppInner() {
   const [status, setStatus] = useState<Status | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [launchingProfile, setLaunchingProfile] = useState<ProfileView | null>(null);
+  const [loggingInId, setLoggingInId] = useState<string | null>(null);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
 
   const refresh = useCallback(async () => {
@@ -143,13 +146,11 @@ function AppInner() {
 
   useEffect(() => {
     if (view.name !== "list") return;
-    api
-      .getSettings()
-      .then((s) =>
-        setProxyConfigured(s.proxy_host.trim() !== "" && s.proxy_port > 0),
-      )
-      .catch(() => {});
-  }, [view.name]);
+    void refresh();
+    const onFocus = () => void refresh();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [view.name, refresh]);
 
   useEffect(() => {
     api
@@ -221,18 +222,34 @@ function AppInner() {
   }
 
   async function handleLogin(p: ProfileView) {
+    if (loggingInId) return;
+    if (p.provider_type === "official" && !proxyConfigured) {
+      showToast(t("officialProxyRequired"), "warn");
+      setView({ name: "settings" });
+      return;
+    }
+    setLoggingInId(p.id);
+    showToast(t("loginInProgress"), "info");
     try {
-      const r = await api.loginProfile(p.id, p.use_proxy ? true : undefined);
-      showToast(
-        r.warning ? `⚠ ${r.warning}` : t("loginStarted"),
-        r.warning ? "warn" : "success",
+      const r = await api.loginProfile(
+        p.id,
+        p.provider_type === "official" || p.use_proxy ? true : undefined,
       );
+      await refresh();
+      if (r.ok && r.logged_in) {
+        showToast(t("loginSuccess"), "success");
+      } else {
+        showToast(t("loginFail", { err: r.message }), "error");
+      }
     } catch (e) {
       showToast(t("loginFail", { err: errorMessage(e) }), "error");
+    } finally {
+      setLoggingInId(null);
     }
   }
 
   async function handleToggleUseProxy(p: ProfileView, next: boolean) {
+    if (p.provider_type === "official") return;
     const prev = profiles;
     setProfiles((list) =>
       list.map((item) =>
@@ -426,7 +443,9 @@ function AppInner() {
               onEdit={(id) => setView({ name: "editor", id })}
               onLaunch={(p) => setLaunchingProfile(p)}
               onLogin={handleLogin}
+              loggingInId={loggingInId}
               onToggleUseProxy={handleToggleUseProxy}
+              onGoSettings={() => setView({ name: "settings" })}
               onDelete={handleDelete}
             />
           )}
@@ -435,6 +454,7 @@ function AppInner() {
             <Editor
               id={view.id}
               onBack={goBack}
+              onGoSettings={() => setView({ name: "settings" })}
               onSaved={() => {
                 showToast(t("toastSaved"), "success");
                 goBack();
@@ -502,7 +522,9 @@ interface ListViewProps {
   onEdit: (id: string) => void;
   onLaunch: (p: ProfileView) => void;
   onLogin: (p: ProfileView) => void;
+  loggingInId: string | null;
   onToggleUseProxy: (p: ProfileView, next: boolean) => void;
+  onGoSettings: () => void;
   onDelete: (p: ProfileView) => void;
 }
 
@@ -514,7 +536,9 @@ function ListView({
   onEdit,
   onLaunch,
   onLogin,
+  loggingInId,
   onToggleUseProxy,
+  onGoSettings,
   onDelete,
 }: ListViewProps) {
   const { t, lang } = useI18n();
@@ -676,26 +700,73 @@ function ListView({
               <dd className="mono" title={p.base_url}>{p.base_url}</dd>
               <dt>{t("cardProvider")}</dt>
               <dd>{typeLabel(p, t)}</dd>
-              <dt>{t("cardApiKey")}</dt>
-              <dd className={p.has_api_key ? "ok-text" : "fail-text"}>
-                {p.has_api_key ? t("keyConfigured") : t("keyMissing")}
-              </dd>
+              {p.provider_type === "official" ? (
+                <>
+                  <dt>{t("cardAuth")}</dt>
+                  <dd
+                    className={
+                      p.official_logged_in || p.has_api_key
+                        ? "ok-text"
+                        : "fail-text"
+                    }
+                  >
+                    {p.official_logged_in ? (
+                      <span className="card-auth-ok">
+                        <Check size={12} />
+                        {t("officialLoggedIn")}
+                      </span>
+                    ) : p.has_api_key ? (
+                      `API Key · ${t("keyConfigured")}`
+                    ) : (
+                      t("officialNotLoggedIn")
+                    )}
+                  </dd>
+                </>
+              ) : (
+                <>
+                  <dt>{t("cardApiKey")}</dt>
+                  <dd className={p.has_api_key ? "ok-text" : "fail-text"}>
+                    {p.has_api_key ? t("keyConfigured") : t("keyMissing")}
+                  </dd>
+                </>
+              )}
             </dl>
 
-            <div className="card-proxy-row" title={t("cardUseProxyHint")}>
+            <div
+              className="card-proxy-row"
+              title={
+                p.provider_type === "official"
+                  ? t("officialProxyLockedHint")
+                  : t("cardUseProxyHint")
+              }
+            >
               <span className="card-proxy-label">
-                <Globe size={13} />
-                <span>{t("cardUseProxy")}</span>
+                {p.provider_type === "official" ? (
+                  <Lock size={12} />
+                ) : (
+                  <Globe size={13} />
+                )}
+                <span>
+                  {p.provider_type === "official"
+                    ? t("officialProxyLockedLabel")
+                    : t("cardUseProxy")}
+                </span>
                 {p.use_proxy && !proxyConfigured && (
-                  <span className="card-proxy-warn" title={t("proxyNotConfigured")}>
-                    !
-                  </span>
+                  <button
+                    type="button"
+                    className="card-proxy-setup-btn"
+                    onClick={onGoSettings}
+                    title={t("proxyNotConfigured")}
+                  >
+                    {t("officialNeedProxyCard")}
+                  </button>
                 )}
               </span>
               <label className="switch switch-sm">
                 <input
                   type="checkbox"
-                  checked={p.use_proxy}
+                  checked={p.provider_type === "official" ? true : p.use_proxy}
+                  disabled={p.provider_type === "official"}
                   onChange={(e) => onToggleUseProxy(p, e.target.checked)}
                 />
                 <span className="switch-track" />
@@ -714,11 +785,22 @@ function ListView({
               {p.provider_type === "official" && (
                 <button
                   type="button"
-                  className="icon-btn"
+                  className={`icon-btn${p.official_logged_in ? " ok" : ""}`}
+                  disabled={loggingInId !== null}
                   onClick={() => onLogin(p)}
-                  title={t("loginHint")}
+                  title={
+                    loggingInId === p.id
+                      ? t("loggingIn")
+                      : p.official_logged_in
+                        ? t("officialLoginCardTitle")
+                        : t("loginHint")
+                  }
                 >
-                  <KeyRound size={14} />
+                  {loggingInId === p.id ? (
+                    <span className="ed-spinner" />
+                  ) : (
+                    <KeyRound size={14} />
+                  )}
                 </button>
               )}
               <button
