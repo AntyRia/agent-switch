@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-31
+
+### Added
+
+- **Per-provider "Use configured proxy by default" setting (`provider.use_proxy`).**
+  - Added a quick toggle switch directly on every Provider card (and in the Provider Editor under Connection) to pin a provider to the global proxy configured in Settings.
+  - When enabled on a provider, launches and session resumes automatically use the configured global proxy and lock the per-launch / per-session Direct–Proxy toggle until the provider's switch is turned off (enforced across Core, CLI, and GUI).
+
+### Fixed
+
+- **Codex managed daemon proxy sync.** Restart a Codex profile's background `app-server` daemon automatically when a launch or resume switches between direct and proxy modes (or changes the proxy URL), preventing new sessions from inheriting a stale proxy route from an earlier daemon.
+
 ## [0.5.1] - 2026-12-21
 
 ### Fixed
