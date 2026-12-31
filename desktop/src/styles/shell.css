@@ -681,6 +681,20 @@ input[readonly] {
   box-shadow: 0 0 0 3px var(--accent-ring);
 }
 
+.switch.switch-sm {
+  width: 34px;
+  height: 19px;
+}
+
+.switch.switch-sm .switch-track::after {
+  width: 15px;
+  height: 15px;
+}
+
+.switch.switch-sm input:checked + .switch-track::after {
+  transform: translateX(15px);
+}
+
 /* ---------- Chips & Badges ---------- */
 
 .cli-chip {
@@ -847,6 +861,21 @@ input[readonly] {
 .proxy-seg button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+.proxy-seg--locked {
+  opacity: 0.85;
+}
+
+.proxy-seg--locked button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.proxy-seg--locked button.on:disabled {
+  opacity: 0.85;
 }
 
 /* Search Input with icon */

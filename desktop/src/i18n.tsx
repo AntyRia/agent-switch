@@ -42,6 +42,18 @@ const EN = {
   cardProvider: "provider",
   cardCli: "cli",
   cardApiKey: "api key",
+  cardUseProxy: "Default proxy",
+  cardUseProxyHint: "Always use the configured global proxy on launch & resume",
+  cardUseProxyNeedConfig:
+    "Default proxy enabled — configure proxy host and port in Settings first.",
+  cardUseProxyFail: "Failed to update proxy setting: {err}",
+  fProfileUseProxy: "Use configured proxy by default",
+  profileUseProxyHint:
+    "When enabled, launches and resumed sessions always use the global proxy; per-session switching is locked until turned off here.",
+  launchProxyLockedHint:
+    "Locked to proxy by this provider — turn off Default proxy on the provider to launch direct.",
+  sessionProxyLockedTip:
+    "Locked to proxy by provider — turn off Default proxy on the provider to switch",
   keyConfigured: "configured",
   keyMissing: "missing",
   launchBtn: "Launch",
@@ -400,6 +412,18 @@ const ZH: Record<TKey, string> = {
   cardProvider: "类型",
   cardCli: "CLI",
   cardApiKey: "API Key",
+  cardUseProxy: "默认使用代理",
+  cardUseProxyHint: "开启后该供应商的启动与恢复会话将固定走已配置的全局代理",
+  cardUseProxyNeedConfig:
+    "已开启默认使用代理，请先在「设置」页填写全局代理地址与端口。",
+  cardUseProxyFail: "更新代理开关失败：{err}",
+  fProfileUseProxy: "默认使用已配置的代理",
+  profileUseProxyHint:
+    "开启后，该供应商的启动与恢复会话将固定走全局代理，会话池内不可单独切换，关闭此开关后恢复可切换。",
+  launchProxyLockedHint:
+    "已在供应商中开启「默认使用代理」，如需直连请先关闭供应商里的开关。",
+  sessionProxyLockedTip:
+    "已在供应商中开启「默认使用代理」，关闭供应商里的开关后可切换",
   keyConfigured: "已配置",
   keyMissing: "缺失",
   launchBtn: "启动",

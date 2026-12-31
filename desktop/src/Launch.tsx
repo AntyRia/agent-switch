@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Clock, FolderOpen, Play, RefreshCw, Settings, X } from "lucide-react";
+import { Clock, FolderOpen, Lock, Play, RefreshCw, Settings, X } from "lucide-react";
 import {
   api,
   errorMessage,
@@ -39,8 +39,10 @@ export default function LaunchModal({
 }: LaunchModalProps) {
   const { t, lang } = useI18n();
   const { recents, remember } = useRecentWorkspaces();
+  const proxyLocked = profile.use_proxy;
   const [workspace, setWorkspace] = useState(recents[0] ?? "");
-  const [useProxy, setUseProxy] = useState(false);
+  const [useProxy, setUseProxy] = useState(profile.use_proxy);
+  const effectiveUseProxy = proxyLocked ? true : useProxy;
   const [settings, setSettings] = useState<SettingsData | null>(null);
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -81,7 +83,7 @@ export default function LaunchModal({
   }
 
   async function runLaunch() {
-    if (launching || !cliFound || (useProxy && !proxyConfigured)) return;
+    if (launching || !cliFound || (effectiveUseProxy && !proxyConfigured)) return;
     setLaunching(true);
     setError(null);
     try {
@@ -90,7 +92,7 @@ export default function LaunchModal({
       const r = await api.launchProfile(
         profile.id,
         ws === "" ? null : ws,
-        useProxy,
+        effectiveUseProxy,
       );
       onLaunched(r);
     } catch (e) {
@@ -181,30 +183,42 @@ export default function LaunchModal({
 
         <div className="field">
           <span>{t("fConnMode")}</span>
-          <div className="proxy-seg" role="group" title={t("connModeTip")}>
+          <div
+            className={`proxy-seg${proxyLocked ? " proxy-seg--locked" : ""}`}
+            role="group"
+            title={proxyLocked ? t("launchProxyLockedHint") : t("connModeTip")}
+          >
             <button
               type="button"
-              className={useProxy ? "" : "on"}
+              className={effectiveUseProxy ? "" : "on"}
+              disabled={proxyLocked}
               onClick={() => setUseProxy(false)}
             >
               {t("connDirect")}
             </button>
             <button
               type="button"
-              className={useProxy ? "on" : ""}
+              className={effectiveUseProxy ? "on" : ""}
+              disabled={proxyLocked}
               onClick={() => setUseProxy(true)}
             >
+              {proxyLocked && <Lock size={12} />}
               {t("connProxy")}
             </button>
           </div>
-          {useProxy ? (
+          {effectiveUseProxy ? (
             proxyConfigured ? (
-              <span className="proxy-mode-hint mono">
-                {t("proxyVia", {
-                  host: settings!.proxy_host.trim(),
-                  port: settings!.proxy_port,
-                })}
-              </span>
+              <>
+                <span className="proxy-mode-hint mono">
+                  {t("proxyVia", {
+                    host: settings!.proxy_host.trim(),
+                    port: settings!.proxy_port,
+                  })}
+                </span>
+                {proxyLocked && (
+                  <span className="proxy-mode-hint">{t("launchProxyLockedHint")}</span>
+                )}
+              </>
             ) : (
               <div className="proxy-warn">
                 <span>{t("proxyNotConfigured")}</span>
@@ -261,12 +275,12 @@ export default function LaunchModal({
             title={
               !cliFound
                 ? t("launchCliMissing", { cli: isClaude ? "Claude" : "Codex" })
-                : useProxy && !proxyConfigured
+                : effectiveUseProxy && !proxyConfigured
                   ? t("proxyNotConfigured")
                   : undefined
             }
             onClick={() => void runLaunch()}
-            disabled={launching || !cliFound || (useProxy && !proxyConfigured)}
+            disabled={launching || !cliFound || (effectiveUseProxy && !proxyConfigured)}
           >
             <Play size={14} />
             {launching

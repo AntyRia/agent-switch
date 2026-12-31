@@ -93,6 +93,9 @@ pub struct ProfileView {
     /// "codex" or "claude" (legacy profiles normalize to "codex").
     pub cli: String,
     pub has_api_key: bool,
+    /// When true, launches and session resumes for this provider always use
+    /// the global configured proxy and lock per-session proxy switching.
+    pub use_proxy: bool,
 }
 
 /// Full profile per contract; api_key is the real string ("" when absent).
@@ -121,6 +124,8 @@ pub struct ProviderOut {
     pub auth_mode: Option<String>,
     /// Extra CA bundle the CLI must trust (self-hosted HTTPS); null when unset.
     pub ca_cert: Option<String>,
+    /// When true, launches & resumed sessions always use the global proxy.
+    pub use_proxy: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -181,6 +186,9 @@ pub struct ProviderIn {
     /// `Some(None)` / `Some(Some(""))` = user explicitly cleared it.
     #[serde(default, deserialize_with = "deserialize_maybe_string")]
     pub ca_cert: Option<Option<String>>,
+    /// None = omitted by a legacy frontend (preserve stored value on edit).
+    #[serde(default)]
+    pub use_proxy: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -302,6 +310,9 @@ pub struct SessionView {
     pub modified: u64,
     /// True while the owning profile still exists (resume possible).
     pub resumable: bool,
+    /// True when the owning profile has "use configured proxy by default" on
+    /// (locks the session's direct/proxy toggle to proxy mode).
+    pub profile_use_proxy: bool,
     /// Pinned by the user (floats to the top of the pool).
     pub pinned: bool,
     /// Custom display title; null when the preview is the row's label.
@@ -385,6 +396,7 @@ fn profile_out(p: &Profile) -> ProfileOut {
             api_key_env: p.provider.api_key_env.clone().filter(|k| !k.is_empty()),
             auth_mode: p.provider.auth_mode.clone().filter(|k| !k.is_empty()),
             ca_cert: p.provider.ca_cert.clone().filter(|k| !k.trim().is_empty()),
+            use_proxy: p.provider.use_proxy,
         },
         model: ModelOut {
             default: p.model.default.clone(),
@@ -424,6 +436,7 @@ fn profile_in(p: ProfileIn) -> Profile {
                 .ca_cert
                 .flatten()
                 .filter(|k| !k.trim().is_empty()),
+            use_proxy: p.provider.use_proxy.unwrap_or(false),
         },
         model: agent_switch_core::profile::ModelConfig {
             default: p.model.default,
@@ -484,6 +497,7 @@ pub async fn list_profiles() -> Result<Vec<ProfileView>, String> {
                         .as_deref()
                         .map(|k| !k.is_empty())
                         .unwrap_or(false),
+                use_proxy: p.provider.use_proxy,
             })
             .collect())
     })
@@ -509,12 +523,18 @@ pub async fn save_profile(p: ProfileIn, create: Option<bool>) -> Result<IdOut, S
     blocking(move || {
         let store = ProfileStore::new();
         let ca_cert_omitted = p.provider.ca_cert.is_none();
+        let use_proxy_omitted = p.provider.use_proxy.is_none();
         let mut profile = profile_in(p);
-        // Only preserve existing ca_cert when a legacy frontend omitted the
-        // field entirely; an explicit `null` or `""` clears it as requested.
-        if ca_cert_omitted {
+        // Only preserve existing ca_cert / use_proxy when a legacy frontend
+        // omitted the field entirely; an explicit value overwrites it.
+        if ca_cert_omitted || use_proxy_omitted {
             if let Ok(existing) = store.get(&profile.id) {
-                profile.provider.ca_cert = existing.provider.ca_cert;
+                if ca_cert_omitted {
+                    profile.provider.ca_cert = existing.provider.ca_cert;
+                }
+                if use_proxy_omitted {
+                    profile.provider.use_proxy = existing.provider.use_proxy;
+                }
             }
         }
         let id = profile.id.clone();
@@ -529,6 +549,31 @@ pub async fn save_profile(p: ProfileIn, create: Option<bool>) -> Result<IdOut, S
         };
         store.save(&profile, old).map_err(|e| e.to_string())?;
         Ok(IdOut { id })
+    })
+    .await
+}
+
+/// Toggle a profile's "use configured proxy by default" setting in place
+/// (used directly from provider cards without round-tripping API keys).
+#[tauri::command]
+pub async fn set_profile_use_proxy(id: String, use_proxy: bool) -> Result<(), String> {
+    blocking(move || {
+        let store = ProfileStore::new();
+        ProfileStore::validate_id(&id).map_err(|e| e.to_string())?;
+        let mut profile = store.get(&id).map_err(|e| e.to_string())?;
+        if profile.provider.use_proxy == use_proxy {
+            return Ok(());
+        }
+        profile.provider.use_proxy = use_proxy;
+        store
+            .save(&profile, Some(&id))
+            .map_err(|e| e.to_string())?;
+        logging::info(&format!(
+            "profile '{}' default proxy {}",
+            id,
+            if use_proxy { "enabled" } else { "disabled" }
+        ));
+        Ok(())
     })
     .await
 }
@@ -694,23 +739,13 @@ pub async fn detect_capabilities(
 ///   "use proxy" launch never silently goes direct);
 /// - `Some(false)` — direct connection: force the proxy off for this launch
 ///   only, the stored settings are not modified.
-fn settings_for_launch(settings: Settings, use_proxy: Option<bool>) -> Result<Settings, String> {
-    match use_proxy {
-        None => Ok(settings),
-        Some(true) => {
-            if settings.proxy_url().is_none() {
-                return Err(
-                    "proxy not configured — set the proxy host and port in settings first".into(),
-                );
-            }
-            Ok(settings)
-        }
-        Some(false) => Ok(Settings {
-            proxy_host: String::new(),
-            proxy_port: 0,
-            ..settings
-        }),
-    }
+fn settings_for_launch(
+    settings: Settings,
+    profile: &Profile,
+    use_proxy: Option<bool>,
+) -> Result<Settings, String> {
+    launcher::effective_settings_for_profile(settings, profile, use_proxy)
+        .map_err(|e| e.to_string())
 }
 
 /// Prepare an isolated runtime + start script, then open it in the user's
@@ -736,7 +771,7 @@ pub async fn launch_profile(
                 let _ = agent_switch_core::models::sync_profile_models(&store_bg, &profile_bg);
             });
         }
-        let settings = settings_for_launch(Settings::load(), use_proxy)?;
+        let settings = settings_for_launch(Settings::load(), &profile, use_proxy)?;
         // Unique script stem prevents two rapid launches of the same profile
         // from overwriting each other's start script before PowerShell reads it.
         let seq = LAUNCH_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -776,7 +811,7 @@ pub async fn login_profile(id: String, use_proxy: Option<bool>) -> Result<Launch
         let store = ProfileStore::new();
         let profile = store.get(&id).map_err(|e| e.to_string())?;
         let workspace = std::env::current_dir().map_err(|e| e.to_string())?;
-        let settings = settings_for_launch(Settings::load(), use_proxy)?;
+        let settings = settings_for_launch(Settings::load(), &profile, use_proxy)?;
         let launch =
             launcher::prepare_login_with_settings(&store, &profile, &settings, &workspace)
                 .map_err(|e| e.to_string())?;
@@ -845,6 +880,7 @@ pub async fn list_sessions() -> Result<Vec<SessionView>, String> {
                         .map(|d| d.as_secs())
                         .unwrap_or(0),
                     resumable: p.is_some(),
+                    profile_use_proxy: p.map(|p| p.provider.use_proxy).unwrap_or(false),
                     pinned: meta.is_pinned(&s.session_id),
                     title: meta.titles.get(&s.session_id).cloned(),
                     open: activity.get(&s.session_id).is_open(),
@@ -969,7 +1005,8 @@ pub async fn resume_session(
         let store = ProfileStore::new();
         let session = agent_switch_core::sessions::find_session(&store, &session_id)
             .map_err(|e| e.to_string())?;
-        let settings = settings_for_launch(Settings::load(), use_proxy)?;
+        let profile = store.get(&session.profile_id).map_err(|e| e.to_string())?;
+        let settings = settings_for_launch(Settings::load(), &profile, use_proxy)?;
         let (launch, outcome) = launcher::resume_in_terminal(&store, &session, &settings)
             .map_err(|e| e.to_string())?;
         Ok(LaunchOut {

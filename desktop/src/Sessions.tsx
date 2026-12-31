@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Link2,
+  Lock,
   Pencil,
   Pin,
   Play,
@@ -137,13 +138,19 @@ export default function SessionsPage({ status }: SessionsPageProps) {
       });
       return;
     }
+    const useProxy = s.profile_use_proxy || proxyMode[s.session_id] === true;
+    if (useProxy && !proxyConfigured) {
+      setResult({
+        sessionId: s.session_id,
+        ok: false,
+        text: t("sessionProxyNeedConfig"),
+      });
+      return;
+    }
     setBusy(s.session_id);
     setResult(null);
     try {
-      const launch = await api.resumeSession(
-        s.session_id,
-        proxyMode[s.session_id] === true,
-      );
+      const launch = await api.resumeSession(s.session_id, useProxy);
       const msg =
         launch.warning ??
         t(s.activity === "background" ? "sessionAttached" : "sessionResumed");
@@ -559,11 +566,23 @@ export default function SessionsPage({ status }: SessionsPageProps) {
 
               {s.resumable ? (
                 <div className="session-launch-row">
-                  <div className="proxy-seg" role="group" title={t("sessionProxyTip")}>
+                  <div
+                    className={`proxy-seg${s.profile_use_proxy ? " proxy-seg--locked" : ""}`}
+                    role="group"
+                    title={
+                      s.profile_use_proxy
+                        ? t("sessionProxyLockedTip")
+                        : t("sessionProxyTip")
+                    }
+                  >
                     <button
                       type="button"
-                      className={proxyMode[s.session_id] === true ? "" : "on"}
-                      disabled={busy === s.session_id}
+                      className={
+                        s.profile_use_proxy || proxyMode[s.session_id] === true
+                          ? ""
+                          : "on"
+                      }
+                      disabled={busy === s.session_id || s.profile_use_proxy}
                       onClick={() =>
                         setProxyMode((m) => ({ ...m, [s.session_id]: false }))
                       }
@@ -572,13 +591,28 @@ export default function SessionsPage({ status }: SessionsPageProps) {
                     </button>
                     <button
                       type="button"
-                      className={proxyMode[s.session_id] === true ? "on" : ""}
-                      disabled={busy === s.session_id || !proxyConfigured}
-                      title={!proxyConfigured ? t("sessionProxyNeedConfig") : undefined}
+                      className={
+                        s.profile_use_proxy || proxyMode[s.session_id] === true
+                          ? "on"
+                          : ""
+                      }
+                      disabled={
+                        busy === s.session_id ||
+                        s.profile_use_proxy ||
+                        !proxyConfigured
+                      }
+                      title={
+                        s.profile_use_proxy
+                          ? t("sessionProxyLockedTip")
+                          : !proxyConfigured
+                            ? t("sessionProxyNeedConfig")
+                            : undefined
+                      }
                       onClick={() =>
                         setProxyMode((m) => ({ ...m, [s.session_id]: true }))
                       }
                     >
+                      {s.profile_use_proxy && <Lock size={11} />}
                       {t("connProxy")}
                     </button>
                   </div>
@@ -588,14 +622,17 @@ export default function SessionsPage({ status }: SessionsPageProps) {
                     disabled={
                       busy === s.session_id ||
                       (s.open && s.activity !== "background") ||
-                      cliMissing(s.engine)
+                      cliMissing(s.engine) ||
+                      (s.profile_use_proxy && !proxyConfigured)
                     }
                     title={
                       cliMissing(s.engine)
                         ? t("launchCliMissing", {
                             cli: s.engine === "claude" ? "Claude" : "Codex",
                           })
-                        : undefined
+                        : s.profile_use_proxy && !proxyConfigured
+                          ? t("sessionProxyNeedConfig")
+                          : undefined
                     }
                     onClick={() => void resume(s)}
                   >

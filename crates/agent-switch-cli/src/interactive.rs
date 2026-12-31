@@ -461,6 +461,7 @@ mod tests {
                 api_key_env: None,
                 ca_cert: None,
                 auth_mode: None,
+                use_proxy: false,
             },
             model: agent_switch_core::profile::ModelConfig {
                 default: "gpt-test".into(),

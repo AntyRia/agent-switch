@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   BarChart3,
+  Globe,
   Info,
   KeyRound,
   Layers,
@@ -84,6 +85,7 @@ function AppInner() {
 
   const [view, setView] = useState<View>({ name: "list" });
   const [profiles, setProfiles] = useState<ProfileView[]>([]);
+  const [proxyConfigured, setProxyConfigured] = useState(false);
   const [status, setStatus] = useState<Status | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [launchingProfile, setLaunchingProfile] = useState<ProfileView | null>(null);
@@ -100,6 +102,12 @@ function AppInner() {
       setStatus(await api.getStatus());
     } catch {
       // Keep previous status on failure.
+    }
+    try {
+      const s = await api.getSettings();
+      setProxyConfigured(s.proxy_host.trim() !== "" && s.proxy_port > 0);
+    } catch {
+      // Keep previous proxyConfigured on failure.
     }
   }, []);
 
@@ -132,6 +140,16 @@ function AppInner() {
       unlisten?.();
     };
   }, [refresh]);
+
+  useEffect(() => {
+    if (view.name !== "list") return;
+    api
+      .getSettings()
+      .then((s) =>
+        setProxyConfigured(s.proxy_host.trim() !== "" && s.proxy_port > 0),
+      )
+      .catch(() => {});
+  }, [view.name]);
 
   useEffect(() => {
     api
@@ -204,13 +222,31 @@ function AppInner() {
 
   async function handleLogin(p: ProfileView) {
     try {
-      const r = await api.loginProfile(p.id);
+      const r = await api.loginProfile(p.id, p.use_proxy ? true : undefined);
       showToast(
         r.warning ? `⚠ ${r.warning}` : t("loginStarted"),
         r.warning ? "warn" : "success",
       );
     } catch (e) {
       showToast(t("loginFail", { err: errorMessage(e) }), "error");
+    }
+  }
+
+  async function handleToggleUseProxy(p: ProfileView, next: boolean) {
+    const prev = profiles;
+    setProfiles((list) =>
+      list.map((item) =>
+        item.id === p.id ? { ...item, use_proxy: next } : item,
+      ),
+    );
+    try {
+      await api.setProfileUseProxy(p.id, next);
+      if (next && !proxyConfigured) {
+        showToast(t("cardUseProxyNeedConfig"), "warn");
+      }
+    } catch (e) {
+      setProfiles(prev);
+      showToast(t("cardUseProxyFail", { err: errorMessage(e) }), "error");
     }
   }
 
@@ -384,11 +420,13 @@ function AppInner() {
           {view.name === "list" && (
             <ListView
               profiles={profiles}
+              proxyConfigured={proxyConfigured}
               error={listError}
               onAdd={() => setView({ name: "editor", id: null })}
               onEdit={(id) => setView({ name: "editor", id })}
               onLaunch={(p) => setLaunchingProfile(p)}
               onLogin={handleLogin}
+              onToggleUseProxy={handleToggleUseProxy}
               onDelete={handleDelete}
             />
           )}
@@ -458,21 +496,25 @@ function AppInner() {
 
 interface ListViewProps {
   profiles: ProfileView[];
+  proxyConfigured: boolean;
   error: string | null;
   onAdd: () => void;
   onEdit: (id: string) => void;
   onLaunch: (p: ProfileView) => void;
   onLogin: (p: ProfileView) => void;
+  onToggleUseProxy: (p: ProfileView, next: boolean) => void;
   onDelete: (p: ProfileView) => void;
 }
 
 function ListView({
   profiles,
+  proxyConfigured,
   error,
   onAdd,
   onEdit,
   onLaunch,
   onLogin,
+  onToggleUseProxy,
   onDelete,
 }: ListViewProps) {
   const { t, lang } = useI18n();
@@ -639,6 +681,26 @@ function ListView({
                 {p.has_api_key ? t("keyConfigured") : t("keyMissing")}
               </dd>
             </dl>
+
+            <div className="card-proxy-row" title={t("cardUseProxyHint")}>
+              <span className="card-proxy-label">
+                <Globe size={13} />
+                <span>{t("cardUseProxy")}</span>
+                {p.use_proxy && !proxyConfigured && (
+                  <span className="card-proxy-warn" title={t("proxyNotConfigured")}>
+                    !
+                  </span>
+                )}
+              </span>
+              <label className="switch switch-sm">
+                <input
+                  type="checkbox"
+                  checked={p.use_proxy}
+                  onChange={(e) => onToggleUseProxy(p, e.target.checked)}
+                />
+                <span className="switch-track" />
+              </label>
+            </div>
 
             <div className="card-actions">
               <button

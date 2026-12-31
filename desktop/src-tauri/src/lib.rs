@@ -14,6 +14,7 @@ pub fn run() {
             commands::list_profiles,
             commands::get_profile,
             commands::save_profile,
+            commands::set_profile_use_proxy,
             commands::delete_profile,
             commands::test_connection,
             commands::fetch_models,

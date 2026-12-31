@@ -439,6 +439,9 @@ pub(crate) fn cmd_show(store: &ProfileStore, id: &str) -> Result<()> {
     {
         println!("provider.ca_cert: {ca}");
     }
+    if p.provider.use_proxy {
+        println!("provider.use_proxy: true");
+    }
     println!();
     println!("model.default: {}", p.model.default);
     if let Some(effort) = p.model.effort.as_deref().filter(|e| !e.trim().is_empty()) {
@@ -675,6 +678,7 @@ fn read_profile_answers<'a>(
             api_key_env: None,
             ca_cert: None,
             auth_mode,
+            use_proxy: false,
         },
         model: ModelConfig {
             default: model,
@@ -1106,21 +1110,12 @@ fn civil_date(epoch_secs: u64) -> String {
 }
 
 /// `run` — the core command: isolated runtime + codex with per-process env.
-fn apply_proxy_override(settings: Settings, use_proxy: Option<bool>) -> Result<Settings> {
-    match use_proxy {
-        None => Ok(settings),
-        Some(true) => {
-            if settings.proxy_url().is_none() {
-                bail!("--proxy requested, but no proxy is configured in settings.toml");
-            }
-            Ok(settings)
-        }
-        Some(false) => Ok(Settings {
-            proxy_host: String::new(),
-            proxy_port: 0,
-            ..settings
-        }),
-    }
+fn apply_proxy_override(
+    settings: Settings,
+    profile: &Profile,
+    use_proxy: Option<bool>,
+) -> Result<Settings> {
+    launcher::effective_settings_for_profile(settings, profile, use_proxy).map_err(Into::into)
 }
 
 fn cmd_run(
@@ -1225,7 +1220,7 @@ pub(crate) fn run_session_with_proxy(
     };
 
     // 2b. Create the isolated runtime, resolve the key.
-    let settings = apply_proxy_override(Settings::load(), use_proxy)?;
+    let settings = apply_proxy_override(Settings::load(), &profile, use_proxy)?;
     let mut runtime = runtime::create_runtime(store, &profile, &workspace)?;
     // If resuming a session whose transcript lives in an older/legacy home dir,
     // launch inside THAT home (matches GUI `resume_in_terminal`).
@@ -1340,7 +1335,7 @@ pub(crate) fn run_login_with_proxy(
         }
     );
 
-    let settings = apply_proxy_override(Settings::load(), use_proxy)?;
+    let settings = apply_proxy_override(Settings::load(), &profile, use_proxy)?;
     if let Some(proxy) = settings.proxy_url() {
         println!("Proxy:     {proxy}");
     }

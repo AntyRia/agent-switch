@@ -121,6 +121,72 @@ pub fn proxy_env_pairs(settings: &Settings) -> Vec<(String, String)> {
     ]
 }
 
+/// Resolve the effective `Settings` for launching/resuming `profile` with an
+/// optional caller-supplied proxy override (`use_proxy`):
+/// - When `profile.provider.use_proxy` is enabled, the profile is locked to
+///   proxy mode: every launch and resume requires the global proxy configured
+///   in `settings.toml`, and passing `Some(false)` (direct) is rejected until
+///   the provider-level switch is turned off.
+/// - When `profile.provider.use_proxy` is false:
+///   - `Some(true)` requires and uses the configured global proxy;
+///   - `Some(false)` forces direct connection (clears proxy for this launch);
+///   - `None` keeps `settings` as-is.
+pub fn effective_settings_for_profile(
+    settings: Settings,
+    profile: &Profile,
+    use_proxy: Option<bool>,
+) -> Result<Settings> {
+    if profile.provider.use_proxy {
+        if use_proxy == Some(false) {
+            return Err(crate::error::Error::Other(
+                "this provider has 'use configured proxy by default' enabled — turn off the provider's proxy switch to launch direct".into(),
+            ));
+        }
+        if settings.proxy_url().is_none() {
+            return Err(crate::error::Error::Other(
+                "proxy not configured — set the proxy host and port in settings first".into(),
+            ));
+        }
+        return Ok(settings);
+    }
+    match use_proxy {
+        None => Ok(settings),
+        Some(true) => {
+            if settings.proxy_url().is_none() {
+                return Err(crate::error::Error::Other(
+                    "proxy not configured — set the proxy host and port in settings first".into(),
+                ));
+            }
+            Ok(settings)
+        }
+        Some(false) => Ok(Settings {
+            proxy_host: String::new(),
+            proxy_port: 0,
+            ..settings
+        }),
+    }
+}
+
+/// Restart a Codex profile's managed app-server daemon when the effective
+/// proxy URL changes compared to the previous launch (e.g. toggling the
+/// provider's default-proxy switch). The daemon caches `HTTP_PROXY` at
+/// startup; without a restart, new TUI windows would inherit the stale
+/// proxy (or direct/system-proxy) route.
+fn sync_codex_daemon_proxy(home: &Path, settings: &Settings) {
+    const MARKER: &str = ".agent-switch-proxy";
+    let marker_path = home.join(MARKER);
+    let want = settings.proxy_url().unwrap_or_default();
+    let prev = std::fs::read_to_string(&marker_path).ok();
+    let changed = match prev {
+        Some(ref s) => s.trim() != want,
+        None => true,
+    };
+    if changed {
+        crate::runtime::restart_codex_app_server_daemon(home);
+        let _ = std::fs::write(&marker_path, &want);
+    }
+}
+
 /// The CLI bypass-mode flag plus any caller-provided extra args, in launch
 /// order (the flag comes first so it is always applied).
 ///
@@ -215,6 +281,9 @@ pub fn launch_in_runtime(
 ) -> Result<i32> {
     let engine = runtime.engine;
     crate::cli_health::ensure_ready(engine)?;
+    if matches!(engine, Engine::Codex) {
+        sync_codex_daemon_proxy(&runtime.home, settings);
+    }
     if matches!(engine, Engine::Claude) {
         // Mark the workspace trusted in the isolated home (idempotent
         // merge; see seed_claude_home). Best effort — never blocks launch.
@@ -513,6 +582,9 @@ fn prepare_terminal_launch_impl(
             )?;
         }
     }
+    if matches!(runtime.engine, Engine::Codex) {
+        sync_codex_daemon_proxy(&runtime.home, settings);
+    }
     if matches!(runtime.engine, Engine::Claude) {
         // Best effort: pre-seed the isolated home so the first launch
         // skips onboarding (theme picker, per-project trust dialog).
@@ -723,6 +795,9 @@ pub fn login_in_runtime_with_settings(
 ) -> Result<i32> {
     let engine = runtime.engine;
     crate::cli_health::ensure_ready(engine)?;
+    if matches!(engine, Engine::Codex) {
+        sync_codex_daemon_proxy(&runtime.home, settings);
+    }
     if matches!(engine, Engine::Claude) {
         // Best effort: pre-seed so only the login screen appears.
         let _ = crate::runtime::seed_claude_home(&runtime.home, None);
@@ -870,6 +945,7 @@ mod tests {
                 api_key_env,
                 auth_mode,
                 ca_cert: None,
+                use_proxy: false,
             },
             model: ModelConfig {
                 default: if cli == "claude" {
@@ -888,6 +964,49 @@ mod tests {
             },
             cli: cli.into(),
         }
+    }
+
+    #[test]
+    fn effective_settings_enforces_profile_use_proxy() {
+        let mut p = profile("codex", None, None, None);
+        let with_proxy = Settings {
+            proxy_host: "127.0.0.1".into(),
+            proxy_port: 7891,
+            ..Settings::default()
+        };
+        let without_proxy = Settings::default();
+
+        // When profile.use_proxy is false, callers can freely pick proxy or direct.
+        assert!(effective_settings_for_profile(with_proxy.clone(), &p, Some(false))
+            .unwrap()
+            .proxy_url()
+            .is_none());
+        assert_eq!(
+            effective_settings_for_profile(with_proxy.clone(), &p, Some(true))
+                .unwrap()
+                .proxy_url()
+                .as_deref(),
+            Some("http://127.0.0.1:7891")
+        );
+
+        // When profile.use_proxy is true, proxy is always enforced and direct is refused.
+        p.provider.use_proxy = true;
+        assert_eq!(
+            effective_settings_for_profile(with_proxy.clone(), &p, None)
+                .unwrap()
+                .proxy_url()
+                .as_deref(),
+            Some("http://127.0.0.1:7891")
+        );
+        assert_eq!(
+            effective_settings_for_profile(with_proxy.clone(), &p, Some(true))
+                .unwrap()
+                .proxy_url()
+                .as_deref(),
+            Some("http://127.0.0.1:7891")
+        );
+        assert!(effective_settings_for_profile(with_proxy, &p, Some(false)).is_err());
+        assert!(effective_settings_for_profile(without_proxy, &p, None).is_err());
     }
 
     #[test]

@@ -49,6 +49,11 @@ pub struct ProviderConfig {
     /// Absent → the CLI's built-in trust store only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ca_cert: Option<String>,
+    /// When true, every launch and session resume for this provider uses the
+    /// global proxy configured in `settings.toml` automatically, and the
+    /// per-launch / per-session proxy switch is locked until turned off here.
+    #[serde(default)]
+    pub use_proxy: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -157,6 +162,9 @@ impl Profile {
         if let Some(ca) = &self.provider.ca_cert {
             s.push_str(&format!("ca_cert = {}\n", toml_str(ca)));
         }
+        if self.provider.use_proxy {
+            s.push_str("use_proxy = true\n");
+        }
         s.push_str("\n[model]\n");
         s.push_str(&format!("default = {}\n", toml_str(&self.model.default)));
         if !self.model.models.is_empty() {
@@ -216,6 +224,7 @@ mod tests {
                 api_key_env: None,
                 auth_mode: None,
                 ca_cert: None,
+                use_proxy: true,
             },
             model: ModelConfig {
                 default: "m".into(),
@@ -232,8 +241,12 @@ mod tests {
         };
         let toml_text = p.to_toml();
         assert!(toml_text.contains("max_output_tokens = 32000"));
+        assert!(toml_text.contains("use_proxy = true"));
         let back: Profile = toml::from_str(&toml_text).unwrap();
         assert_eq!(back, p);
+        // Legacy TOMLs without `use_proxy` default cleanly to false.
+        let legacy: Profile = toml::from_str(&toml_text.replace("use_proxy = true\n", "")).unwrap();
+        assert!(!legacy.provider.use_proxy);
     }
 
     #[test]
@@ -246,6 +259,7 @@ mod tests {
                 api_key_env: None,
                 auth_mode: None,
                 ca_cert: None,
+                use_proxy: false,
             };
             p.normalize_provider_type();
             assert_eq!(p.provider_type, "openai-compatible", "from {legacy:?}");
@@ -257,6 +271,7 @@ mod tests {
             api_key_env: None,
             auth_mode: None,
             ca_cert: None,
+            use_proxy: false,
         };
         p.normalize_provider_type();
         assert_eq!(p.provider_type, "relay");
@@ -268,6 +283,7 @@ mod tests {
             api_key_env: None,
             auth_mode: None,
             ca_cert: None,
+            use_proxy: false,
         };
         p.normalize_provider_type();
         assert_eq!(p.provider_type, "official");
@@ -279,6 +295,7 @@ mod tests {
             api_key_env: None,
             auth_mode: None,
             ca_cert: None,
+            use_proxy: false,
         };
         p.normalize_provider_type();
         assert_eq!(p.provider_type, "azure");

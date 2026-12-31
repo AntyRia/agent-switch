@@ -21,6 +21,8 @@ export interface ProfileView {
   provider_type: string;
   cli: Cli;
   has_api_key: boolean;
+  /** When true, launches & resumed sessions always use the global proxy. */
+  use_proxy: boolean;
 }
 
 /** Full profile shape used by get_profile()/save_profile().
@@ -40,6 +42,8 @@ export interface Profile {
     auth_mode: string | null;
     /** Extra CA bundle (PEM path) for a private-CA endpoint; null when unset. */
     ca_cert: string | null;
+    /** When true, launches & resumed sessions always use the global proxy. */
+    use_proxy: boolean;
   };
   model: {
     default: string;
@@ -142,6 +146,8 @@ export interface Session {
   modified: number;
   /** True while the owning profile still exists (resume possible). */
   resumable: boolean;
+  /** True when the owning profile locks launches & resumes to the global proxy. */
+  profile_use_proxy: boolean;
   /** Pinned by the user (floats to the top of the pool). */
   pinned: boolean;
   /** Custom display title; null when the preview is the row's label. */
@@ -335,6 +341,8 @@ export const api = {
   // create=true (New profile flow) makes an existing id an error.
   saveProfile: (p: Profile, create = false): Promise<{ id: string }> =>
     invoke("save_profile", { p, create }),
+  setProfileUseProxy: (id: string, useProxy: boolean): Promise<void> =>
+    invoke("set_profile_use_proxy", { id, useProxy }),
   deleteProfile: (id: string): Promise<{ id: string }> =>
     invoke("delete_profile", { id }),
   // JS arg key "t" matches the Rust parameter name. The engine picks the

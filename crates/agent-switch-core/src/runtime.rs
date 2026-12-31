@@ -727,6 +727,7 @@ mod tests {
                 api_key_env: None,
                 ca_cert: None,
                 auth_mode: None,
+                use_proxy: false,
             },
             model: crate::profile::ModelConfig {
                 default: "m".into(),
@@ -818,6 +819,7 @@ mod tests {
                 api_key_env: None,
                 ca_cert: None,
                 auth_mode: None,
+                use_proxy: false,
             },
             model: crate::profile::ModelConfig {
                 default: "m".into(),
@@ -961,6 +963,7 @@ mod tests {
                 api_key_env: None,
                 ca_cert: None,
                 auth_mode: None,
+                use_proxy: false,
             },
             model: crate::profile::ModelConfig {
                 default: "m".into(),
@@ -1004,6 +1007,7 @@ mod tests {
                 api_key_env: None,
                 ca_cert: None,
                 auth_mode: Some("auth_token".into()),
+                use_proxy: false,
             },
             model: crate::profile::ModelConfig {
                 default: "claude-sonnet-4-5".into(),
@@ -1065,6 +1069,7 @@ mod tests {
                 api_key_env: None,
                 ca_cert: None,
                 auth_mode: None,
+                use_proxy: false,
             },
             model: crate::profile::ModelConfig {
                 default: "m".into(),

@@ -72,6 +72,8 @@ interface FormState {
   api_key_env: string | null;
   // Extra CA bundle (PEM path) for a self-hosted HTTPS endpoint.
   ca_cert: string;
+  // When true, launches and resumed sessions always use the configured global proxy.
+  use_proxy: boolean;
 }
 
 type TestState =
@@ -98,6 +100,7 @@ const EMPTY_FORM: FormState = {
   provider_name: "",
   api_key_env: null,
   ca_cert: "",
+  use_proxy: false,
 };
 
 /** Sentinel option value: the user opted out of the fetched model list
@@ -273,6 +276,7 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
           provider_name: p.codex.provider_name,
           api_key_env: p.provider.api_key_env,
           ca_cert: p.provider.ca_cert ?? "",
+          use_proxy: p.provider.use_proxy ?? false,
         });
         setLoading(false);
       })
@@ -593,6 +597,7 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
         api_key: form.api_key,
         api_key_env: form.api_key_env,
         ca_cert: form.ca_cert.trim() || null,
+        use_proxy: form.use_proxy,
         // Key mode is only meaningful for the claude engine; the official
         // claude always uses the vendor's x-api-key header (enforced by the
         // backend), so nothing is stored for it.
@@ -850,6 +855,21 @@ export default function Editor({ id, onBack, onSaved }: EditorProps) {
                 </select>
               </label>
             )}
+          </div>
+
+          <div className="ed-switch-row ed-gap">
+            <div className="ed-switch-copy">
+              <span className="ed-label">{t("fProfileUseProxy")}</span>
+              <span className="ed-hint">{t("profileUseProxyHint")}</span>
+            </div>
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={form.use_proxy}
+                onChange={(e) => set("use_proxy", e.target.checked)}
+              />
+              <span className="switch-track" />
+            </label>
           </div>
 
           <EdDisclosure
